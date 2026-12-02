@@ -117,15 +117,20 @@ async function migrateLegacyCategoryToggles() {
   await chrome.storage.local.remove(legacyKeys);
 }
 
+const ALARMS = {
+  [ALARM_NAME]: { delayInMinutes: 1, periodInMinutes: SYNC_INTERVAL_MINUTES },
+  autoBlockWatchdog: { delayInMinutes: 1, periodInMinutes: 1 },
+};
+
+async function ensureAlarms() {
+  for (const [name, info] of Object.entries(ALARMS)) {
+    if (!(await chrome.alarms.get(name))) chrome.alarms.create(name, info);
+  }
+}
+ensureAlarms();
+
 chrome.runtime.onInstalled.addListener(async ({ reason }) => {
-  chrome.alarms.create(ALARM_NAME, {
-    delayInMinutes: 1,
-    periodInMinutes: SYNC_INTERVAL_MINUTES,
-  });
-  chrome.alarms.create('autoBlockWatchdog', {
-    delayInMinutes: 1,
-    periodInMinutes: 1,
-  });
+  for (const [name, info] of Object.entries(ALARMS)) chrome.alarms.create(name, info);
 
   await chrome.contextMenus.removeAll();
   chrome.contextMenus.create({
