@@ -378,19 +378,6 @@
       tweetBody,
     });
 
-    if (blockGrok && grokElement) {
-      return createSpamResult(false, 'Grok屏蔽');
-    }
-
-    if (isStatusPage && !isMainTweet) {
-      if (blockEmoji && textNode && hasEmoji(tweetBody, textNode)) {
-        return createSpamResult(false, '表情屏蔽');
-      }
-      if (blockSpecialChars && textNode && spamCharsRegex.test(tweetBody || textNode.textContent)) {
-        return createSpamResult(false, '特殊字符屏蔽');
-      }
-    }
-
     const cleanDisplayName = displayName ? displayName.replace(displayNamePunctRegex, '') : '';
 
     if (autoBlockRegexes.some((r) => r.test(tweetBody))) {
@@ -402,6 +389,19 @@
       matchesUserRegexes(displayName, cleanDisplayName, stableHandle, autoBlockRegexes)
     ) {
       return createSpamResult(true, '昵称屏蔽');
+    }
+
+    if (blockGrok && grokElement) {
+      return createSpamResult(false, 'Grok屏蔽');
+    }
+
+    if (isStatusPage && !isMainTweet) {
+      if (blockEmoji && textNode && hasEmoji(tweetBody, textNode)) {
+        return createSpamResult(false, '表情屏蔽');
+      }
+      if (blockSpecialChars && textNode && spamCharsRegex.test(tweetBody || textNode.textContent)) {
+        return createSpamResult(false, '特殊字符屏蔽');
+      }
     }
 
     if (blockRegexes.some((r) => r.test(tweetBody))) {
