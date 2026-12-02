@@ -12,7 +12,6 @@ import {
 const ALARM_NAME = 'cloudKeywordSync';
 const AUTH_HEADER =
   'Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA';
-const MAX_BLOCK_RETRIES = 5;
 const PAUSE_MS = 15 * 60 * 1000;
 const DAILY_LIMIT = 300;
 const BATCH_LIMIT = 30;
@@ -153,10 +152,10 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 
 const pausedState = () => ({ autoBlockPausedUntil: Date.now() + PAUSE_MS, autoBlockBatchCount: 0 });
+const without = (list, name) => list.filter((n) => n !== name);
 
 class AutoBlockManager {
   isProcessing = false;
-  retryCounts = new Map();
   lock = Promise.resolve();
 
   update(fn) {
@@ -198,6 +197,9 @@ class AutoBlockManager {
       blocked.delete(screenName);
       if (isBlock) blocked.add(screenName);
       updates.blockedUsersOnX = [...blocked].slice(-MAX_BLOCKED_USERS);
+      if (state.autoBlockQueue.includes(screenName)) {
+        updates.autoBlockQueue = without(state.autoBlockQueue, screenName);
+      }
       if (countsTowardLimits) {
         updates.autoBlockToday = state.autoBlockToday + 1;
         updates.autoBlockBatchCount = state.autoBlockBatchCount + 1;
@@ -205,7 +207,7 @@ class AutoBlockManager {
     });
   }
 
-  takeNext() {
+  peekNext() {
     return this.update((state, updates) => {
       if (state.autoBlockPausedUntil > Date.now()) return null;
       if (state.autoBlockToday >= DAILY_LIMIT) {
@@ -219,24 +221,24 @@ class AutoBlockManager {
       }
       const whitelist = new Set(state.whitelist);
       const queue = state.autoBlockQueue.filter((name) => !whitelist.has(name));
-      const next = queue.shift() ?? null;
       if (queue.length !== state.autoBlockQueue.length) updates.autoBlockQueue = queue;
-      return next;
+      return queue[0] ?? null;
     });
   }
 
-  pause(screenName, reason) {
+  remove(screenName) {
+    return this.update((state, updates) => {
+      updates.autoBlockQueue = without(state.autoBlockQueue, screenName);
+    });
+  }
+
+  pause(reason, moveToBack = null) {
     console.warn(`[X-Blocker] ${reason} Pausing auto block for 15 mins.`);
     return this.update((state, updates) => {
-      Object.assign(updates, pausedState(), {
-        autoBlockQueue: [screenName, ...state.autoBlockQueue.filter((n) => n !== screenName)],
-      });
-    });
-  }
-
-  requeue(screenName) {
-    return this.update((state, updates) => {
-      updates.autoBlockQueue = [...state.autoBlockQueue, screenName];
+      Object.assign(updates, pausedState());
+      if (moveToBack) {
+        updates.autoBlockQueue = [...without(state.autoBlockQueue, moveToBack), moveToBack];
+      }
     });
   }
 
@@ -244,31 +246,19 @@ class AutoBlockManager {
     if (this.isProcessing) return;
     this.isProcessing = true;
     try {
-      for (let name = await this.takeNext(); name !== null; name = await this.takeNext()) {
+      for (let name = await this.peekNext(); name !== null; name = await this.peekNext()) {
         const res = await handleBlockUser(name, true);
         if (res.success) {
-          this.retryCounts.delete(name);
           await this.markBlocked(name, true, true);
         } else if (res.status === 429 || res.authFailed) {
-          await this.pause(name, res.reason);
+          await this.pause(res.reason);
           break;
         } else if (res.permanent || (res.status >= 400 && res.status < 500)) {
-          this.retryCounts.delete(name);
           console.error('[X-Blocker] Auto block failed for', name, res.reason);
+          await this.remove(name);
         } else {
-          const attempts = (this.retryCounts.get(name) ?? 0) + 1;
-          if (attempts > MAX_BLOCK_RETRIES) {
-            this.retryCounts.delete(name);
-            console.error(`[X-Blocker] Auto block giving up on ${name}:`, res.reason);
-          } else {
-            this.retryCounts.set(name, attempts);
-            console.warn(
-              `[X-Blocker] Auto block retry ${attempts}/${MAX_BLOCK_RETRIES} for ${name}:`,
-              res.reason,
-            );
-            await this.requeue(name);
-            await sleep(Math.min(30_000, 5_000 * 2 ** (attempts - 1)));
-          }
+          await this.pause(`Auto block failed for ${name}: ${res.reason}.`, name);
+          break;
         }
         await sleep(5000 + Math.floor(Math.random() * 5001));
       }
