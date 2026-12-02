@@ -13,12 +13,23 @@
   let blockRegexes = [];
   let autoBlockRegexes = [];
   let lastKeywordsKey = '';
-  let checkUsername = true;
-  let onlyComments = true;
-  let blockSpecialChars = false;
-  let blockEmoji = false;
-  let blockGrok = false;
-  let filterEnabled = true;
+  const SETTING_KEYS = [
+    'enabled',
+    'checkUsername',
+    'onlyComments',
+    'blockSpecialChars',
+    'blockEmoji',
+    'blockGrok',
+  ];
+  const KEYWORD_KEYS = [
+    'keywords',
+    'cloudEnabled',
+    'cloudKeywords',
+    'cloudCategoryToggles',
+    'autoBlockKeywords',
+    'disabledCloudKeywords',
+  ];
+  const settings = getStorageDefaults(...SETTING_KEYS);
   let filterTimer = null;
   let filterVersion = 0;
   let whitelistSet = new Set();
@@ -60,16 +71,7 @@
 
   async function mergeKeywords() {
     try {
-      const items = await chrome.storage.local.get(
-        getStorageDefaults(
-          'keywords',
-          'cloudEnabled',
-          'cloudKeywords',
-          'cloudCategoryToggles',
-          'autoBlockKeywords',
-          'disabledCloudKeywords',
-        ),
-      );
+      const items = await chrome.storage.local.get(getStorageDefaults(...KEYWORD_KEYS));
 
       const userKws = parseKeywords(items.keywords);
       const cloudKws = [];
@@ -132,25 +134,11 @@
 
   (async function init() {
     try {
-      const items = await chrome.storage.local.get(
-        getStorageDefaults(
-          'checkUsername',
-          'onlyComments',
-          'blockSpecialChars',
-          'blockEmoji',
-          'blockGrok',
-          'enabled',
-          'whitelist',
-        ),
+      const { whitelist, ...items } = await chrome.storage.local.get(
+        getStorageDefaults(...SETTING_KEYS, 'whitelist'),
       );
-
-      checkUsername = items.checkUsername;
-      onlyComments = items.onlyComments;
-      blockSpecialChars = items.blockSpecialChars;
-      blockEmoji = items.blockEmoji;
-      blockGrok = items.blockGrok;
-      filterEnabled = items.enabled;
-      whitelistSet = new Set(items.whitelist);
+      Object.assign(settings, items);
+      whitelistSet = new Set(whitelist);
 
       await mergeKeywords();
       filterTweets();
@@ -212,28 +200,9 @@
 
     let needsFilter = false;
 
-    if (changes.enabled) {
-      filterEnabled = changes.enabled.newValue;
-      needsFilter = true;
-    }
-    if (changes.checkUsername) {
-      checkUsername = changes.checkUsername.newValue;
-      needsFilter = true;
-    }
-    if (changes.onlyComments) {
-      onlyComments = changes.onlyComments.newValue;
-      needsFilter = true;
-    }
-    if (changes.blockEmoji) {
-      blockEmoji = changes.blockEmoji.newValue;
-      needsFilter = true;
-    }
-    if (changes.blockGrok) {
-      blockGrok = changes.blockGrok.newValue;
-      needsFilter = true;
-    }
-    if (changes.blockSpecialChars) {
-      blockSpecialChars = changes.blockSpecialChars.newValue;
+    for (const key of SETTING_KEYS) {
+      if (!changes[key]) continue;
+      settings[key] = changes[key].newValue ?? getStorageDefaults(key)[key];
       needsFilter = true;
     }
     if (changes.whitelist) {
@@ -241,14 +210,7 @@
       needsFilter = true;
     }
 
-    if (
-      changes.keywords ||
-      changes.cloudEnabled ||
-      changes.cloudKeywords ||
-      changes.cloudCategoryToggles ||
-      changes.autoBlockKeywords ||
-      changes.disabledCloudKeywords
-    ) {
+    if (KEYWORD_KEYS.some((key) => changes[key])) {
       mergeKeywords().then(() => {
         filterVersion++;
         scheduleFilter();
@@ -385,21 +347,25 @@
     }
 
     if (
-      checkUsername &&
+      settings.checkUsername &&
       matchesUserRegexes(displayName, cleanDisplayName, stableHandle, autoBlockRegexes)
     ) {
       return createSpamResult(true, '昵称屏蔽');
     }
 
-    if (blockGrok && grokElement) {
+    if (settings.blockGrok && grokElement) {
       return createSpamResult(false, 'Grok屏蔽');
     }
 
     if (isStatusPage && !isMainTweet) {
-      if (blockEmoji && textNode && hasEmoji(tweetBody, textNode)) {
+      if (settings.blockEmoji && textNode && hasEmoji(tweetBody, textNode)) {
         return createSpamResult(false, '表情屏蔽');
       }
-      if (blockSpecialChars && textNode && spamCharsRegex.test(tweetBody || textNode.textContent)) {
+      if (
+        settings.blockSpecialChars &&
+        textNode &&
+        spamCharsRegex.test(tweetBody || textNode.textContent)
+      ) {
         return createSpamResult(false, '特殊字符屏蔽');
       }
     }
@@ -409,7 +375,7 @@
     }
 
     if (
-      checkUsername &&
+      settings.checkUsername &&
       matchesUserRegexes(displayName, cleanDisplayName, stableHandle, blockRegexes)
     ) {
       return createSpamResult(false, '昵称屏蔽');
@@ -604,7 +570,7 @@
       const textNode = tweet.querySelector('[data-testid="tweetText"]');
       const fastText = textNode ? `${textNode.textContent}|${textNode.childElementCount}` : '';
       const rawUserName = userNode?.textContent ?? '';
-      const grokElement = blockGrok ? getGrokShareElement(tweet) : null;
+      const grokElement = settings.blockGrok ? getGrokShareElement(tweet) : null;
       const hasGrok = !!grokElement;
 
       const quickHash = `${fastText}|${rawUserName}|${filterVersion}|${isStatusPage}|${logicalPageStatusId || ''}|${hasGrok}|${isDiscoverMore}`;
@@ -622,8 +588,12 @@
       if (tweet.closest('[aria-hidden="true"]')) continue;
 
       let shouldCheck =
-        filterEnabled && (blockRegexes.length > 0 || blockEmoji || blockSpecialChars || blockGrok);
-      if (shouldCheck && onlyComments && !isStatusPage) shouldCheck = false;
+        settings.enabled &&
+        (blockRegexes.length > 0 ||
+          settings.blockEmoji ||
+          settings.blockSpecialChars ||
+          settings.blockGrok);
+      if (shouldCheck && settings.onlyComments && !isStatusPage) shouldCheck = false;
 
       let isMainTweet = false;
       let tweetId = null;
@@ -637,7 +607,8 @@
       }
       state.isMainTweet = isMainTweet;
 
-      if (shouldCheck && onlyComments && (isMainTweet || isDiscoverMore)) shouldCheck = false;
+      if (shouldCheck && settings.onlyComments && (isMainTweet || isDiscoverMore))
+        shouldCheck = false;
 
       const effectiveStatusPage = isStatusPage && !isDiscoverMore;
       const spamResult = shouldCheck
