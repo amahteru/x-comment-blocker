@@ -159,15 +159,15 @@ function toggleAutoBlockKeyword(kw, enabled) {
 
 editAutoBlockBtn.addEventListener('click', () => {
   isEditingAutoBlock = true;
-  editAutoBlockBtn.style.display = 'none';
-  saveAutoBlockBtn.style.display = 'inline-flex';
+  editAutoBlockBtn.hidden = true;
+  saveAutoBlockBtn.hidden = false;
   renderUserKeywords();
 });
 
 saveAutoBlockBtn.addEventListener('click', () => {
   isEditingAutoBlock = false;
-  saveAutoBlockBtn.style.display = 'none';
-  editAutoBlockBtn.style.display = 'inline-flex';
+  saveAutoBlockBtn.hidden = true;
+  editAutoBlockBtn.hidden = false;
   renderUserKeywords();
 });
 
@@ -194,8 +194,7 @@ function el(tag, props = {}, children) {
 function emptyHistoryHint(text = '暂无记录') {
   return el('div', { className: 'history-item' }, [
     el('div', {
-      className: 'history-item-text',
-      style: 'text-align: center; color: var(--text-muted); padding: 12px 0;',
+      className: 'history-item-text history-empty',
       textContent: text,
     }),
   ]);
@@ -223,11 +222,11 @@ function renderUserKeywords(animateIndex = -1, fadeIndex = -1) {
     keywordList.replaceChildren(
       el('div', { className: 'empty-hint', textContent: '暂无自定义屏蔽词' }),
     );
-    document.querySelector('.keyword-stats').style.display = 'none';
+    document.querySelector('.keyword-stats').hidden = true;
     return;
   }
 
-  document.querySelector('.keyword-stats').style.display = 'flex';
+  document.querySelector('.keyword-stats').hidden = false;
 
   const tags = userKeywords.map((kw, index) => {
     const editBtn = el('button', {
@@ -763,19 +762,19 @@ const closeCloudSearch = setupSearch(
 
 function exitCloudAutoBlockEdit() {
   isEditingCloudAutoBlock = false;
-  saveCloudAutoBlockBtn.style.display = 'none';
-  selectAllCloudBtn.style.display = 'none';
-  editCloudAutoBlockBtn.style.display = 'inline-flex';
-  filterCloudBtn.style.display = 'inline-flex';
+  saveCloudAutoBlockBtn.hidden = true;
+  selectAllCloudBtn.hidden = true;
+  editCloudAutoBlockBtn.hidden = false;
+  filterCloudBtn.hidden = false;
 }
 
 editCloudAutoBlockBtn.addEventListener('click', () => {
   isEditingCloudAutoBlock = true;
-  editCloudAutoBlockBtn.style.display = 'none';
-  filterCloudBtn.style.display = 'none';
+  editCloudAutoBlockBtn.hidden = true;
+  filterCloudBtn.hidden = true;
   cloudFilterDropdown.classList.remove('open');
-  saveCloudAutoBlockBtn.style.display = 'inline-flex';
-  selectAllCloudBtn.style.display = 'inline-flex';
+  saveCloudAutoBlockBtn.hidden = false;
+  selectAllCloudBtn.hidden = false;
   renderCloudKeywords();
 });
 
@@ -972,7 +971,7 @@ blockAllHistoryBtn.addEventListener('click', async (e) => {
     isConfirmingBlockAll = true;
     setSafeHtml(
       blockAllHistoryBtn,
-      `<svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 6px;"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>确认拉黑(${usersToBlock.length})`,
+      `<svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>确认拉黑(${usersToBlock.length})`,
     );
     blockAllHistoryBtn.classList.add('danger-confirm');
 
@@ -1265,7 +1264,7 @@ function renderHistoryPage() {
 
     removeBtn.onclick = async () => {
       removeBtn.disabled = true;
-      div.style.opacity = '0.5';
+      div.classList.add('is-removing');
       await chrome.runtime
         .sendMessage({ action: 'removeSpamRecord', id: item.id, time: item.time })
         .catch(() => {});

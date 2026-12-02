@@ -78,7 +78,9 @@ body {
   color: var(--text-muted);
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .icon-btn {
@@ -638,6 +640,10 @@ body {
   pointer-events: none;
 }
 
+.spin-inner {
+  transform-origin: 12px 12px;
+}
+
 .icon-btn.syncing .spin-inner {
   animation: spin 1s linear infinite;
 }
@@ -918,4 +924,102 @@ body.disabled .settings-panel {
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border-width: 0;
+}
+
+[hidden] {
+  display: none;
+}
+
+.title-icon {
+  color: var(--text);
+  flex-shrink: 0;
+  transform: translateY(1px);
+  margin-left: -1px;
+}
+
+#openCloudModalBtn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.cloud-entry-label {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.backup-label {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.backup-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.history-title {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.history-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  position: relative;
+}
+
+#cloudFilterDropdown {
+  right: 88px;
+}
+
+#filterDropdown {
+  right: 60px;
+}
+
+#moreDropdown {
+  right: 28px;
+  width: max-content;
+}
+
+#moreDropdown .dropdown-option {
+  justify-content: flex-start;
+}
+
+#moreDropdown .dropdown-option svg {
+  margin-right: 6px;
+}
+
+.modal-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 20px 0;
+}
+
+.keyword-list.modal-keyword-list {
+  max-height: none;
+  padding: 0 0 24px 0;
+  gap: 8px;
+  overflow: visible;
+}
+
+.whitelist-input-wrap {
+  padding: 12px 20px 0;
+}
+
+.whitelist-input-wrap .keyword-input-row {
+  margin-bottom: 0;
+}
+
+.history-item-text.history-empty {
+  text-align: center;
+  color: var(--text-muted);
+  padding: 12px 0;
+}
+
+.history-item.is-removing {
+  opacity: 0.5;
 }
