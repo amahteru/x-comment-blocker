@@ -9,7 +9,8 @@ import {
   syncCloudKeywords,
 } from './utils.js';
 
-const ALARM_NAME = 'cloudKeywordSync';
+const SYNC_ALARM = 'cloudKeywordSync';
+const WATCHDOG_ALARM = 'autoBlockWatchdog';
 const AUTH_HEADER =
   'Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA';
 const PAUSE_MS = 15 * 60 * 1000;
@@ -48,7 +49,7 @@ class AsyncQueue {
         try {
           await this.queue.shift()();
         } catch (e) {
-          console.error('[X-Blocker] Queue task error:', e);
+          console.error('[x-comment-blocker] Queue task error:', e);
         }
       }
     } finally {
@@ -117,8 +118,8 @@ async function migrateLegacyCategoryToggles() {
 }
 
 const ALARMS = {
-  [ALARM_NAME]: { delayInMinutes: 1, periodInMinutes: SYNC_INTERVAL_MINUTES },
-  autoBlockWatchdog: { delayInMinutes: 1, periodInMinutes: 1 },
+  [SYNC_ALARM]: { delayInMinutes: 1, periodInMinutes: SYNC_INTERVAL_MINUTES },
+  [WATCHDOG_ALARM]: { delayInMinutes: 1, periodInMinutes: 1 },
 };
 
 async function ensureAlarms() {
@@ -144,9 +145,9 @@ chrome.runtime.onInstalled.addListener(async ({ reason }) => {
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === ALARM_NAME) {
+  if (alarm.name === SYNC_ALARM) {
     doSync();
-  } else if (alarm.name === 'autoBlockWatchdog') {
+  } else if (alarm.name === WATCHDOG_ALARM) {
     autoBlockManager.process();
   }
 });
@@ -211,11 +212,11 @@ class AutoBlockManager {
     return this.update((state, updates) => {
       if (state.autoBlockPausedUntil > Date.now()) return null;
       if (state.autoBlockToday >= DAILY_LIMIT) {
-        console.warn('[X-Blocker] Auto block daily limit reached.');
+        console.warn('[x-comment-blocker] Auto block daily limit reached.');
         return null;
       }
       if (state.autoBlockBatchCount >= BATCH_LIMIT) {
-        console.warn('[X-Blocker] Auto block batch limit reached. Pausing for 15 mins.');
+        console.warn('[x-comment-blocker] Auto block batch limit reached. Pausing for 15 mins.');
         Object.assign(updates, pausedState());
         return null;
       }
@@ -233,7 +234,7 @@ class AutoBlockManager {
   }
 
   pause(reason, moveToBack = null) {
-    console.warn(`[X-Blocker] ${reason} Pausing auto block for 15 mins.`);
+    console.warn(`[x-comment-blocker] ${reason} Pausing auto block for 15 mins.`);
     return this.update((state, updates) => {
       Object.assign(updates, pausedState());
       if (moveToBack) {
@@ -254,7 +255,7 @@ class AutoBlockManager {
           await this.pause(res.reason);
           break;
         } else if (res.permanent || (res.status >= 400 && res.status < 500)) {
-          console.error('[X-Blocker] Auto block failed for', name, res.reason);
+          console.error('[x-comment-blocker] Auto block failed for', name, res.reason);
           await this.remove(name);
         } else {
           await this.pause(`Auto block failed for ${name}: ${res.reason}.`, name);
@@ -263,7 +264,7 @@ class AutoBlockManager {
         await sleep(5000 + Math.floor(Math.random() * 5001));
       }
     } catch (e) {
-      console.error('[X-Blocker] AutoBlockManager process error:', e);
+      console.error('[x-comment-blocker] AutoBlockManager process error:', e);
     } finally {
       this.isProcessing = false;
     }

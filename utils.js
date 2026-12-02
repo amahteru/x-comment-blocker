@@ -173,7 +173,7 @@ export async function syncCloudKeywords() {
       });
       if (!resp.ok && resp.status !== 304) throw new Error(`API HTTP Error: ${resp.status}`);
     } catch (apiError) {
-      console.warn('[X-Blocker] API update failed, falling back to CDN:', apiError);
+      console.warn('[x-comment-blocker] API update failed, falling back to CDN:', apiError);
       isCDN = true;
       resp = await fetch(`${CLOUD_KEYWORDS_CDN}?t=${Date.now()}`, {
         cache: 'no-store',

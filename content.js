@@ -104,7 +104,7 @@
             const compiled = compileKeywordRegex(kw);
             (compiled ? customRegexes : plainKeywords).push(compiled ?? kw);
           } catch (e) {
-            console.warn('[X-Blocker] Invalid regex ignored:', kw, e);
+            console.warn('[x-comment-blocker] Invalid regex ignored:', kw, e);
           }
         }
 
@@ -116,7 +116,7 @@
       blockRegexes = buildRegexes(blockKeywords);
       autoBlockRegexes = buildRegexes(autoBlockKws);
     } catch (e) {
-      console.error('[X-Blocker] mergeKeywords error:', e);
+      console.error('[x-comment-blocker] mergeKeywords error:', e);
     }
   }
 
@@ -186,7 +186,7 @@
         subtree: true,
       });
     } catch (e) {
-      console.error('[X-Blocker] init error:', e);
+      console.error('[x-comment-blocker] init error:', e);
     }
   })();
 

@@ -455,7 +455,7 @@ importFile.addEventListener('change', async (e) => {
       showStatus('未发现新词，词库已包含这些内容');
     }
   } catch (err) {
-    console.error('Import error:', err);
+    console.error('[x-comment-blocker] Import error:', err);
     showStatus('导入失败，文件格式有误');
   } finally {
     importFile.value = '';
