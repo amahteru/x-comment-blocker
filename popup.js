@@ -3,18 +3,18 @@ import {
   compileKeywordRegex,
   escapeRegExp,
   extractCleanScreenName,
+  foldLegacyToggles,
   getLocalDateString,
-  getResolvedCategoryToggles,
   getStorageDefaults,
   isKeywordRegex,
   parseCategorizedKeywords,
   parseKeywords,
+  STORAGE_DEFAULTS,
   SYNC_INTERVAL_MS,
 } from './utils.js';
 
 let userKeywords = [];
 let autoBlockKeywords = new Set();
-let isLoading = true;
 let isEditingAutoBlock = false;
 let cloudCategoryToggles = {};
 
@@ -93,7 +93,6 @@ const selectAllCloudBtn = document.getElementById('selectAllCloudBtn');
 let isEditingCloudAutoBlock = false;
 
 let currentCloudSearchQuery = '';
-let cloudSearchDebounceTimer = null;
 
 let statusTimer = 0;
 function showStatus(text) {
@@ -105,28 +104,52 @@ function showStatus(text) {
   }, 1500);
 }
 
-async function autoSave() {
-  if (isLoading) return;
-
-  await chrome.storage.local.set({
-    keywords: userKeywords.join('\n'),
-    autoBlockKeywords: Array.from(autoBlockKeywords),
-    checkUsername: checkUsernameEl.checked,
-    onlyComments: onlyCommentsEl.checked,
-    blockSpecialChars: blockSpecialCharsEl.checked,
-    blockEmoji: blockEmojiEl.checked,
-    blockGrok: blockGrokEl.checked,
-    enabled: enableToggleEl.checked,
-    cloudEnabled: cloudToggleEl.checked,
-    cloudCategoryToggles,
-  });
+async function save(updates) {
+  await chrome.storage.local.set(updates);
   showStatus('已自动保存');
 }
 
-async function saveAutoBlockKeywords() {
+function saveKeywords() {
+  return save({
+    keywords: userKeywords.join('\n'),
+    autoBlockKeywords: Array.from(autoBlockKeywords),
+  });
+}
+
+function saveAutoBlockKeywords() {
   autoBlockCount.textContent = autoBlockKeywords.size;
-  await chrome.storage.local.set({ autoBlockKeywords: Array.from(autoBlockKeywords) });
-  showStatus('已自动保存');
+  return save({ autoBlockKeywords: Array.from(autoBlockKeywords) });
+}
+
+function downloadFile(content, type, filename) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  el('a', { href: url, download: filename }).click();
+  URL.revokeObjectURL(url);
+}
+
+function setupSearch(button, container, input, onQuery) {
+  let timer = null;
+  let applied = '';
+  const apply = (query) => {
+    applied = query;
+    onQuery(query);
+  };
+  const close = () => {
+    clearTimeout(timer);
+    container.classList.remove('open');
+    input.value = '';
+    if (applied) apply('');
+  };
+  button.addEventListener('click', () => {
+    if (container.classList.contains('open')) return close();
+    container.classList.add('open');
+    input.focus();
+  });
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => apply(input.value.toLowerCase()), 200);
+  });
+  return close;
 }
 
 function toggleAutoBlockKeyword(kw, enabled) {
@@ -178,20 +201,21 @@ function emptyHistoryHint(text = '暂无记录') {
   ]);
 }
 
-function updateBlockBtns(screenName, { disabled = false, loading = false } = {}) {
-  document
-    .querySelectorAll(`button.btn-block-x[data-screen-name="${screenName}"]`)
-    .forEach((btn) => {
-      btn.disabled = disabled;
-      if (loading) {
-        btn.textContent = '请求中...';
-        return;
-      }
-      const isBlocked = currentBlockedUsersOnXSet.has(screenName);
-      btn.textContent = isBlocked ? '已拉黑' : '拉黑';
-      btn.classList.toggle('success', isBlocked);
-      btn.title = isBlocked ? '点击解除拉黑' : '在 X 上拉黑该账号';
-    });
+function paintBlockBtn(btn) {
+  const isBlocked = currentBlockedUsersOnXSet.has(btn.dataset.screenName);
+  btn.textContent = isBlocked ? '已拉黑' : '拉黑';
+  btn.classList.toggle('success', isBlocked);
+  btn.title = isBlocked ? '点击解除拉黑' : '在 X 上拉黑该账号';
+}
+
+function updateBlockBtns(screenName, loading = false) {
+  for (const btn of document.querySelectorAll(
+    `button.btn-block-x[data-screen-name="${screenName}"]`,
+  )) {
+    btn.disabled = loading;
+    if (loading) btn.textContent = '请求中...';
+    else paintBlockBtn(btn);
+  }
 }
 
 function renderUserKeywords(animateIndex = -1, fadeIndex = -1) {
@@ -227,7 +251,7 @@ function renderUserKeywords(animateIndex = -1, fadeIndex = -1) {
             autoBlockKeywords.delete(kwToRemove);
           }
           renderUserKeywords();
-          autoSave();
+          saveKeywords();
         }, 200);
       },
     });
@@ -339,7 +363,7 @@ function confirmEdit(inputEl, index) {
     }
   }
   renderUserKeywords(-1, index);
-  if (changed) autoSave();
+  if (changed) saveKeywords();
 }
 
 function addKeyword() {
@@ -358,7 +382,7 @@ function addKeyword() {
 
   userKeywords.push(...newKws);
   renderUserKeywords(userKeywords.length - 1);
-  autoSave();
+  saveKeywords();
   keywordList.scrollTop = keywordList.scrollHeight;
 }
 
@@ -375,15 +399,11 @@ exportBtn.addEventListener('click', () => {
     showStatus('词库为空');
     return;
   }
-  const content = userKeywords.join('\n');
-  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = el('a', {
-    href: url,
-    download: `x-comment-blocker-keywords-${getLocalDateString()}.txt`,
-  });
-  a.click();
-  URL.revokeObjectURL(url);
+  downloadFile(
+    userKeywords.join('\n'),
+    'text/plain;charset=utf-8',
+    `x-comment-blocker-keywords-${getLocalDateString()}.txt`,
+  );
   showStatus('导出成功');
 });
 
@@ -428,7 +448,7 @@ importFile.addEventListener('change', async (e) => {
     }
 
     renderUserKeywords();
-    await autoSave();
+    await saveKeywords();
     if (uniqueNewKws.length > 0) {
       showStatus(`成功导入 ${uniqueNewKws.length} 个新屏蔽词`);
     } else {
@@ -444,16 +464,11 @@ importFile.addEventListener('change', async (e) => {
 
 exportAllBtn.addEventListener('click', async () => {
   try {
-    const allItems = await chrome.storage.local.get(null);
-    const content = JSON.stringify(allItems, null, 2);
-    const blob = new Blob([content], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = el('a', {
-      href: url,
-      download: `x-comment-blocker-backup-${getLocalDateString()}.json`,
-    });
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadFile(
+      JSON.stringify(await chrome.storage.local.get(null), null, 2),
+      'application/json;charset=utf-8',
+      `x-comment-blocker-backup-${getLocalDateString()}.json`,
+    );
     showStatus('全量导出成功');
   } catch {
     showStatus('导出失败');
@@ -464,84 +479,46 @@ importAllBtn.addEventListener('click', () => {
   importAllFile.click();
 });
 
-const STRING_ARRAY_KEYS = new Set([
-  'whitelist',
-  'autoBlockKeywords',
-  'disabledCloudKeywords',
-  'autoBlockQueue',
-  'blockedUsersOnX',
-]);
-const BOOLEAN_KEYS = new Set([
-  'checkUsername',
-  'onlyComments',
-  'blockSpecialChars',
-  'blockEmoji',
-  'blockGrok',
-  'enabled',
-  'cloudEnabled',
-]);
-const STRING_KEYS = new Set([
-  'keywords',
-  'cloudKeywords',
-  'cloudETag',
-  'syncStatus',
-  'syncError',
-  'autoBlockLastDate',
-  'historyFilterReason',
-]);
-const NUMBER_KEYS = new Set([
-  'blockedCount',
-  'autoBlockToday',
-  'autoBlockPausedUntil',
-  'autoBlockBatchCount',
-  'lastSyncTime',
-]);
+function sanitizeHistoryItem(item) {
+  return {
+    id: String(item.id ?? ''),
+    text: String(item.text ?? ''),
+    user: String(item.user ?? ''),
+    displayName: String(item.displayName ?? ''),
+    reason: String(item.reason ?? ''),
+    time: Number(item.time) || 0,
+    isAutoBlock: item.isAutoBlock === true,
+  };
+}
 
 function sanitizeImportedState(obj) {
   const out = {};
-  for (const [key, value] of Object.entries(obj)) {
+  for (const [key, fallback] of Object.entries(STORAGE_DEFAULTS)) {
+    if (!(key in obj)) continue;
+    const value = obj[key];
     if (key === 'blockedHistory') {
       out[key] = Array.isArray(value)
-        ? value
-            .filter((item) => item && typeof item === 'object')
-            .map((item) => ({
-              id: typeof item.id === 'string' ? item.id : String(item.id ?? ''),
-              text: typeof item.text === 'string' ? item.text : '',
-              user: typeof item.user === 'string' ? item.user : '',
-              displayName: typeof item.displayName === 'string' ? item.displayName : '',
-              reason: typeof item.reason === 'string' ? item.reason : '',
-              time: Number(item.time) || 0,
-              isAutoBlock: item.isAutoBlock === true,
-            }))
+        ? value.filter((item) => item && typeof item === 'object').map(sanitizeHistoryItem)
         : [];
-    } else if (STRING_ARRAY_KEYS.has(key)) {
-      out[key] = Array.isArray(value) ? value.filter((v) => typeof v === 'string') : [];
-    } else if (BOOLEAN_KEYS.has(key)) {
-      out[key] = value === true;
     } else if (key === 'cloudCategoryToggles') {
-      if (value && typeof value === 'object' && !Array.isArray(value)) {
-        const toggles = {};
-        for (const [k, v] of Object.entries(value)) {
-          if (typeof k === 'string') toggles[k] = v === true;
-        }
-        out[key] = toggles;
-      } else {
-        out[key] = {};
-      }
-    } else if (STRING_KEYS.has(key)) {
-      out[key] = typeof value === 'string' ? value : String(value ?? '');
-    } else if (NUMBER_KEYS.has(key)) {
+      out[key] = Object.fromEntries(
+        Object.entries(value && typeof value === 'object' ? value : {}).map(([k, v]) => [
+          k,
+          v === true,
+        ]),
+      );
+    } else if (Array.isArray(fallback)) {
+      out[key] = Array.isArray(value) ? value.filter((v) => typeof v === 'string') : [];
+    } else if (typeof fallback === 'boolean') {
+      out[key] = value === true;
+    } else if (typeof fallback === 'number') {
       out[key] = Number(value) || 0;
     } else {
-      out[key] = value;
+      out[key] = String(value ?? '');
     }
   }
-  if (obj.cloudCategoryKeywords !== undefined || obj.cloudCategoryUsernames !== undefined) {
-    out.cloudCategoryToggles = getResolvedCategoryToggles({
-      cloudCategoryToggles: out.cloudCategoryToggles,
-      cloudCategoryKeywords: obj.cloudCategoryKeywords,
-      cloudCategoryUsernames: obj.cloudCategoryUsernames,
-    });
+  if ('cloudCategoryKeywords' in obj || 'cloudCategoryUsernames' in obj) {
+    out.cloudCategoryToggles = foldLegacyToggles({ ...obj, ...out });
   }
   return out;
 }
@@ -612,27 +589,30 @@ function relativeTime(ts) {
   return `${rtf.format(Math.ceil(diffSec / 86400), 'day')}同步`;
 }
 
-async function updateCloudInfo() {
+async function loadCloudKeywords(...extraKeys) {
   const items = await chrome.storage.local.get(
-    getStorageDefaults(
-      'cloudKeywords',
-      'lastSyncTime',
-      'syncStatus',
-      'syncError',
-      'cloudCategoryToggles',
-      'cloudCategoryKeywords',
-      'cloudCategoryUsernames',
-    ),
+    getStorageDefaults('cloudKeywords', 'cloudCategoryToggles', ...extraKeys),
   );
-  const toggles = getResolvedCategoryToggles(items);
-  const categorized = parseCategorizedKeywords(items.cloudKeywords ?? '');
-  let count = 0;
-  for (const [catName, list] of Object.entries(categorized)) {
-    if (toggles[catName] ?? true) {
-      count += list.length;
-    }
-  }
-  const countText = count > 0 ? `${count} 个词` : '';
+  const categorized = parseCategorizedKeywords(items.cloudKeywords);
+  const activeCategories = Object.keys(categorized).filter(
+    (catName) => items.cloudCategoryToggles[catName] ?? true,
+  );
+  return {
+    items,
+    categorized,
+    activeCategories,
+    keywords: activeCategories.flatMap((catName) => categorized[catName]),
+  };
+}
+
+const filterCloudList = (list) =>
+  currentCloudSearchQuery
+    ? list.filter((kw) => kw.toLowerCase().includes(currentCloudSearchQuery))
+    : list;
+
+async function updateCloudInfo() {
+  const { items, keywords } = await loadCloudKeywords('lastSyncTime', 'syncStatus', 'syncError');
+  const countText = keywords.length > 0 ? `${keywords.length} 个词` : '';
 
   cloudInfoEl.classList.remove('error');
 
@@ -647,9 +627,7 @@ async function updateCloudInfo() {
   }
 }
 
-function updateCloudFilterDropdown(categorized = {}) {
-  if (!cloudFilterDropdown) return;
-
+function updateCloudFilterDropdown(categorized) {
   const categories = Object.keys(categorized);
   if (categories.length === 0) {
     categories.push('常规屏蔽词');
@@ -676,24 +654,12 @@ function updateCloudFilterDropdown(categorized = {}) {
 }
 
 async function renderCloudKeywords() {
-  const items = await chrome.storage.local.get(
-    getStorageDefaults(
-      'cloudKeywords',
-      'disabledCloudKeywords',
-      'cloudCategoryToggles',
-      'cloudCategoryKeywords',
-      'cloudCategoryUsernames',
-    ),
-  );
-  cloudCategoryToggles = getResolvedCategoryToggles(items);
-  const categorized = parseCategorizedKeywords(items.cloudKeywords ?? '');
+  const { items, categorized, activeCategories, keywords } =
+    await loadCloudKeywords('disabledCloudKeywords');
+  cloudCategoryToggles = items.cloudCategoryToggles;
   updateCloudFilterDropdown(categorized);
 
-  let disabledList = items.disabledCloudKeywords ?? [];
-
-  const activeCategories = Object.keys(categorized).filter(
-    (catName) => cloudCategoryToggles[catName] ?? true,
-  );
+  let disabledList = items.disabledCloudKeywords;
 
   if (Object.keys(categorized).length > 0 && activeCategories.length === 0) {
     cloudKeywordList.replaceChildren(
@@ -706,14 +672,7 @@ async function renderCloudKeywords() {
     return;
   }
 
-  let cloudList = [];
-  for (const catName of activeCategories) {
-    cloudList.push(...(categorized[catName] ?? []));
-  }
-
-  if (currentCloudSearchQuery !== '') {
-    cloudList = cloudList.filter((kw) => kw.toLowerCase().includes(currentCloudSearchQuery));
-  }
+  const cloudList = filterCloudList(keywords);
 
   if (cloudList.length === 0) {
     cloudKeywordList.replaceChildren(
@@ -788,96 +747,54 @@ async function renderCloudKeywords() {
   }
 }
 
-if (filterCloudBtn && cloudFilterDropdown) {
-  filterCloudBtn.addEventListener('click', () => {
-    cloudFilterDropdown.classList.toggle('open');
-  });
-}
+filterCloudBtn.addEventListener('click', () => {
+  cloudFilterDropdown.classList.toggle('open');
+});
 
-if (toggleCloudSearchBtn && cloudSearchContainer && cloudSearchInput) {
-  toggleCloudSearchBtn.addEventListener('click', () => {
-    const isOpen = cloudSearchContainer.classList.toggle('open');
-    if (isOpen) {
-      cloudSearchInput.focus();
-    } else {
-      clearTimeout(cloudSearchDebounceTimer);
-      cloudSearchInput.value = '';
-      if (currentCloudSearchQuery !== '') {
-        currentCloudSearchQuery = '';
-        renderCloudKeywords();
-      }
-    }
-  });
-
-  cloudSearchInput.addEventListener('input', (e) => {
-    currentCloudSearchQuery = e.target.value.toLowerCase();
-    clearTimeout(cloudSearchDebounceTimer);
-    cloudSearchDebounceTimer = setTimeout(() => renderCloudKeywords(), 200);
-  });
-}
+const closeCloudSearch = setupSearch(
+  toggleCloudSearchBtn,
+  cloudSearchContainer,
+  cloudSearchInput,
+  (query) => {
+    currentCloudSearchQuery = query;
+    renderCloudKeywords();
+  },
+);
 
 function exitCloudAutoBlockEdit() {
   isEditingCloudAutoBlock = false;
   saveCloudAutoBlockBtn.style.display = 'none';
-  if (selectAllCloudBtn) selectAllCloudBtn.style.display = 'none';
+  selectAllCloudBtn.style.display = 'none';
   editCloudAutoBlockBtn.style.display = 'inline-flex';
-  if (filterCloudBtn) filterCloudBtn.style.display = 'inline-flex';
+  filterCloudBtn.style.display = 'inline-flex';
 }
 
-if (editCloudAutoBlockBtn && saveCloudAutoBlockBtn) {
-  editCloudAutoBlockBtn.addEventListener('click', () => {
-    isEditingCloudAutoBlock = true;
-    editCloudAutoBlockBtn.style.display = 'none';
-    if (filterCloudBtn) filterCloudBtn.style.display = 'none';
-    cloudFilterDropdown?.classList.remove('open');
-    saveCloudAutoBlockBtn.style.display = 'inline-flex';
-    if (selectAllCloudBtn) selectAllCloudBtn.style.display = 'inline-flex';
-    renderCloudKeywords();
-  });
+editCloudAutoBlockBtn.addEventListener('click', () => {
+  isEditingCloudAutoBlock = true;
+  editCloudAutoBlockBtn.style.display = 'none';
+  filterCloudBtn.style.display = 'none';
+  cloudFilterDropdown.classList.remove('open');
+  saveCloudAutoBlockBtn.style.display = 'inline-flex';
+  selectAllCloudBtn.style.display = 'inline-flex';
+  renderCloudKeywords();
+});
 
-  saveCloudAutoBlockBtn.addEventListener('click', () => {
-    exitCloudAutoBlockEdit();
-    renderCloudKeywords();
-    renderUserKeywords();
-  });
-}
+saveCloudAutoBlockBtn.addEventListener('click', () => {
+  exitCloudAutoBlockEdit();
+  renderCloudKeywords();
+  renderUserKeywords();
+});
 
-if (selectAllCloudBtn) {
-  selectAllCloudBtn.addEventListener('click', async () => {
-    const items = await chrome.storage.local.get(
-      getStorageDefaults(
-        'cloudKeywords',
-        'cloudCategoryToggles',
-        'cloudCategoryKeywords',
-        'cloudCategoryUsernames',
-      ),
-    );
-    const toggles = getResolvedCategoryToggles(items);
-    const categorized = parseCategorizedKeywords(items.cloudKeywords ?? '');
-    const activeCategories = Object.keys(categorized).filter((catName) => toggles[catName] ?? true);
-    if (Object.keys(categorized).length > 0 && activeCategories.length === 0) return;
+selectAllCloudBtn.addEventListener('click', async () => {
+  const cloudList = filterCloudList((await loadCloudKeywords()).keywords);
+  if (cloudList.length === 0) return;
 
-    let cloudList = [];
-    for (const catName of activeCategories) {
-      cloudList.push(...(categorized[catName] ?? []));
-    }
+  const allSelected = cloudList.every((kw) => autoBlockKeywords.has(kw));
+  for (const kw of cloudList) autoBlockKeywords[allSelected ? 'delete' : 'add'](kw);
 
-    const query = currentCloudSearchQuery;
-    if (query) {
-      cloudList = cloudList.filter((kw) => kw.toLowerCase().includes(query));
-    }
-
-    if (!cloudList.length) return;
-
-    const allSelected = cloudList.every((kw) => autoBlockKeywords.has(kw));
-    cloudList.forEach((kw) => {
-      autoBlockKeywords[allSelected ? 'delete' : 'add'](kw);
-    });
-
-    await saveAutoBlockKeywords();
-    renderCloudKeywords();
-  });
-}
+  await saveAutoBlockKeywords();
+  renderCloudKeywords();
+});
 
 openCloudModalBtn.addEventListener('click', () => {
   renderCloudKeywords();
@@ -886,17 +803,12 @@ openCloudModalBtn.addEventListener('click', () => {
 
 closeCloudBtn.addEventListener('click', () => {
   cloudModal.classList.remove('open');
-  cloudFilterDropdown?.classList.remove('open');
+  cloudFilterDropdown.classList.remove('open');
   if (isEditingCloudAutoBlock) {
     exitCloudAutoBlockEdit();
     renderUserKeywords();
   }
-  clearTimeout(cloudSearchDebounceTimer);
-  if (cloudSearchContainer?.classList.contains('open')) {
-    cloudSearchContainer.classList.remove('open');
-    cloudSearchInput.value = '';
-    currentCloudSearchQuery = '';
-  }
+  closeCloudSearch();
 });
 
 let cloudScrollDebounceTimer = null;
@@ -917,10 +829,8 @@ async function triggerCloudSync(manual = false) {
     } else {
       if (manual) showStatus('云端词库已同步');
 
-      const items = await chrome.storage.local.get(['autoBlockKeywords']);
-      if (items.autoBlockKeywords) {
-        autoBlockKeywords = new Set(items.autoBlockKeywords);
-      }
+      const items = await chrome.storage.local.get(getStorageDefaults('autoBlockKeywords'));
+      autoBlockKeywords = new Set(items.autoBlockKeywords);
       if (cloudModal.classList.contains('open')) {
         renderCloudKeywords();
       }
@@ -945,17 +855,20 @@ async function triggerCloudSync(manual = false) {
   }
 }
 
-enableToggleEl.addEventListener('change', () => {
-  updateEnabledState();
-  autoSave();
-});
+const SETTING_INPUTS = [
+  [enableToggleEl, 'enabled'],
+  [checkUsernameEl, 'checkUsername'],
+  [onlyCommentsEl, 'onlyComments'],
+  [blockSpecialCharsEl, 'blockSpecialChars'],
+  [blockEmojiEl, 'blockEmoji'],
+  [blockGrokEl, 'blockGrok'],
+  [cloudToggleEl, 'cloudEnabled'],
+];
 
-checkUsernameEl.addEventListener('change', () => autoSave());
-onlyCommentsEl.addEventListener('change', () => autoSave());
-blockSpecialCharsEl.addEventListener('change', () => autoSave());
-blockEmojiEl.addEventListener('change', () => autoSave());
-blockGrokEl.addEventListener('change', () => autoSave());
-cloudToggleEl.addEventListener('change', () => autoSave());
+for (const [input, key] of SETTING_INPUTS) {
+  input.addEventListener('change', () => save({ [key]: input.checked }));
+}
+enableToggleEl.addEventListener('change', updateEnabledState);
 
 syncBtn.addEventListener('click', () => {
   syncBtn.dataset.syncStartTime = Date.now();
@@ -968,62 +881,38 @@ document.addEventListener('DOMContentLoaded', async () => {
   const settingsContent = document.getElementById('settingsContent');
   const settingsArrow = document.getElementById('settingsArrow');
 
-  if (settingsHeader) {
-    settingsHeader.addEventListener('click', () => {
-      settingsContent.classList.toggle('open');
-      settingsArrow.classList.toggle('open');
-    });
-  }
+  settingsHeader.addEventListener('click', () => {
+    settingsContent.classList.toggle('open');
+    settingsArrow.classList.toggle('open');
+  });
 
   const items = await chrome.storage.local.get(
     getStorageDefaults(
       'keywords',
       'autoBlockKeywords',
-      'checkUsername',
-      'onlyComments',
-      'blockSpecialChars',
-      'blockEmoji',
-      'blockGrok',
-      'enabled',
-      'cloudEnabled',
       'cloudCategoryToggles',
-      'cloudCategoryKeywords',
-      'cloudCategoryUsernames',
       'blockedCount',
       'lastSyncTime',
       'cloudKeywords',
       'whitelist',
+      ...SETTING_INPUTS.map(([, key]) => key),
     ),
   );
 
-  whitelist = items.whitelist ?? [];
-
+  whitelist = items.whitelist;
   userKeywords = parseKeywords(items.keywords);
-  const rawAutoBlockKeywords = items.autoBlockKeywords ?? [];
-
-  const allValidKeywordsSet = new Set([
-    ...userKeywords,
-    ...parseKeywords(items.cloudKeywords || ''),
-  ]);
-  autoBlockKeywords = new Set(rawAutoBlockKeywords).intersection(allValidKeywordsSet);
-  if (rawAutoBlockKeywords.length !== autoBlockKeywords.size) {
+  autoBlockKeywords = new Set(items.autoBlockKeywords).intersection(
+    new Set([...userKeywords, ...parseKeywords(items.cloudKeywords)]),
+  );
+  if (autoBlockKeywords.size !== items.autoBlockKeywords.length) {
     await chrome.storage.local.set({ autoBlockKeywords: Array.from(autoBlockKeywords) });
   }
-
-  cloudCategoryToggles = getResolvedCategoryToggles(items);
-
-  checkUsernameEl.checked = items.checkUsername;
-  onlyCommentsEl.checked = items.onlyComments;
-  blockSpecialCharsEl.checked = items.blockSpecialChars;
-  blockEmojiEl.checked = items.blockEmoji;
-  blockGrokEl.checked = items.blockGrok;
-  enableToggleEl.checked = items.enabled;
-  cloudToggleEl.checked = items.cloudEnabled;
-  blockedCountEl.textContent = items.blockedCount ?? 0;
+  cloudCategoryToggles = items.cloudCategoryToggles;
+  for (const [input, key] of SETTING_INPUTS) input.checked = items[key];
+  blockedCountEl.textContent = items.blockedCount;
 
   updateEnabledState();
   renderUserKeywords();
-  isLoading = false;
   updateCloudInfo();
 
   if (!items.lastSyncTime || Date.now() - items.lastSyncTime > SYNC_INTERVAL_MS) {
@@ -1045,7 +934,6 @@ const HISTORY_PAGE_SIZE = 50;
 let isHistoryLoading = false;
 let currentFilterReason = 'all';
 let currentSearchQuery = '';
-let searchDebounceTimer = null;
 
 const filterHistoryBtn = document.getElementById('filterHistoryBtn');
 const filterDropdown = document.getElementById('filterDropdown');
@@ -1058,182 +946,131 @@ const toggleWhitelistSearchBtn = document.getElementById('toggleWhitelistSearchB
 const whitelistSearchContainer = document.getElementById('whitelistSearchContainer');
 const whitelistSearchInput = document.getElementById('whitelistSearchInput');
 let currentWhitelistSearchQuery = '';
-let whitelistSearchDebounceTimer = null;
 
-if (blockAllHistoryBtn) {
-  let isConfirmingBlockAll = false;
-  let blockAllConfirmTimer = null;
-  const originalHtml = blockAllHistoryBtn.innerHTML;
+let isConfirmingBlockAll = false;
+let blockAllConfirmTimer = null;
+const originalHtml = blockAllHistoryBtn.innerHTML;
 
-  const resetBtnState = () => {
-    isConfirmingBlockAll = false;
-    setSafeHtml(blockAllHistoryBtn, originalHtml);
-    blockAllHistoryBtn.classList.remove('danger-confirm');
-  };
+const resetBtnState = () => {
+  isConfirmingBlockAll = false;
+  setSafeHtml(blockAllHistoryBtn, originalHtml);
+  blockAllHistoryBtn.classList.remove('danger-confirm');
+};
 
-  blockAllHistoryBtn.addEventListener('click', async (e) => {
-    if (blockAllHistoryBtn.disabled) return;
+blockAllHistoryBtn.addEventListener('click', async (e) => {
+  const usersToBlock = Array.from(
+    new Set(filteredHistory.map((item) => extractCleanScreenName(item.user)).filter(Boolean)),
+  ).filter((name) => !whitelist.includes(name));
 
-    const usersToBlock = Array.from(
-      new Set(filteredHistory.map((item) => extractCleanScreenName(item.user)).filter(Boolean)),
-    ).filter((name) => !whitelist.includes(name));
-
-    if (usersToBlock.length === 0) {
-      showStatus('当前列表没有可拉黑的用户');
-      return;
-    }
-
-    if (!isConfirmingBlockAll) {
-      e.stopPropagation();
-      isConfirmingBlockAll = true;
-      setSafeHtml(
-        blockAllHistoryBtn,
-        `<svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 6px;"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>确认拉黑(${usersToBlock.length})`,
-      );
-      blockAllHistoryBtn.classList.add('danger-confirm');
-
-      blockAllConfirmTimer = setTimeout(resetBtnState, 3000);
-      return;
-    }
-
-    clearTimeout(blockAllConfirmTimer);
-    resetBtnState();
-
-    blockAllHistoryBtn.disabled = true;
-    blockAllHistoryBtn.title = '正在加入拉黑队列...';
-
-    try {
-      const result = await chrome.runtime.sendMessage({
-        action: 'blockAllHistoryUsers',
-        users: usersToBlock,
-      });
-      if (result?.success) {
-        if (result.queued > 0) {
-          showStatus(`已将 ${result.queued} 个用户加入拉黑队列`);
-        } else if (result.total > 0) {
-          showStatus('历史用户均已拉黑或正在处理中');
-        } else {
-          showStatus('暂无可拉黑的历史用户');
-        }
-      } else {
-        showStatus(result?.reason || '批量拉黑失败');
-      }
-    } catch {
-      showStatus('请求失败');
-    } finally {
-      blockAllHistoryBtn.disabled = false;
-      blockAllHistoryBtn.title = '拉黑列表';
-    }
-  });
-}
-
-if (toggleSearchBtn && historySearchContainer && historySearchInput) {
-  toggleSearchBtn.addEventListener('click', () => {
-    const isOpen = historySearchContainer.classList.toggle('open');
-    if (isOpen) {
-      historySearchInput.focus();
-    } else {
-      clearTimeout(searchDebounceTimer);
-      historySearchInput.value = '';
-      if (currentSearchQuery !== '') {
-        currentSearchQuery = '';
-        applyHistoryFilter();
-      }
-    }
-  });
-
-  historySearchInput.addEventListener('input', (e) => {
-    currentSearchQuery = e.target.value.toLowerCase();
-    clearTimeout(searchDebounceTimer);
-    searchDebounceTimer = setTimeout(() => applyHistoryFilter(), 200);
-  });
-}
-
-if (toggleWhitelistSearchBtn && whitelistSearchContainer && whitelistSearchInput) {
-  toggleWhitelistSearchBtn.addEventListener('click', () => {
-    const isOpen = whitelistSearchContainer.classList.toggle('open');
-    if (isOpen) {
-      whitelistSearchInput.focus();
-    } else {
-      clearTimeout(whitelistSearchDebounceTimer);
-      whitelistSearchInput.value = '';
-      if (currentWhitelistSearchQuery !== '') {
-        currentWhitelistSearchQuery = '';
-        renderWhitelist();
-      }
-    }
-  });
-
-  whitelistSearchInput.addEventListener('input', (e) => {
-    currentWhitelistSearchQuery = e.target.value.toLowerCase();
-    clearTimeout(whitelistSearchDebounceTimer);
-    whitelistSearchDebounceTimer = setTimeout(() => renderWhitelist(), 200);
-  });
-}
-
-if (filterHistoryBtn && filterDropdown) {
-  filterHistoryBtn.addEventListener('click', () => {
-    filterDropdown.classList.toggle('open');
-    document.getElementById('moreDropdown')?.classList.remove('open');
-  });
-
-  const moreActionsBtn = document.getElementById('moreActionsBtn');
-  const moreDropdown = document.getElementById('moreDropdown');
-  if (moreActionsBtn && moreDropdown) {
-    moreActionsBtn.addEventListener('click', () => {
-      moreDropdown.classList.toggle('open');
-      filterDropdown.classList.remove('open');
-    });
+  if (usersToBlock.length === 0) {
+    showStatus('当前列表没有可拉黑的用户');
+    return;
   }
 
-  document.addEventListener('click', (e) => {
-    if (!e.target.closest('#filterDropdown') && !e.target.closest('#filterHistoryBtn')) {
-      filterDropdown.classList.remove('open');
-    }
-    if (
-      moreDropdown &&
-      !e.target.closest('#moreDropdown') &&
-      !e.target.closest('#moreActionsBtn')
-    ) {
-      moreDropdown.classList.remove('open');
-    }
-    if (
-      cloudFilterDropdown &&
-      !e.target.closest('#cloudFilterDropdown') &&
-      !e.target.closest('#filterCloudBtn')
-    ) {
-      cloudFilterDropdown.classList.remove('open');
-    }
-  });
+  if (!isConfirmingBlockAll) {
+    e.stopPropagation();
+    isConfirmingBlockAll = true;
+    setSafeHtml(
+      blockAllHistoryBtn,
+      `<svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 6px;"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>确认拉黑(${usersToBlock.length})`,
+    );
+    blockAllHistoryBtn.classList.add('danger-confirm');
 
-  moreDropdown?.addEventListener('click', (e) => {
-    if (e.target.closest('.dropdown-option')) {
-      moreDropdown.classList.remove('open');
-    }
-  });
+    blockAllConfirmTimer = setTimeout(resetBtnState, 3000);
+    return;
+  }
 
-  filterDropdown.addEventListener('click', async (e) => {
-    const option = e.target.closest('.dropdown-option');
-    if (option) {
-      const reason = option.dataset.reason;
-      if (reason !== currentFilterReason) {
-        filterDropdown.querySelectorAll('.dropdown-option').forEach((opt) => {
-          opt.classList.remove('active');
-        });
-        option.classList.add('active');
+  clearTimeout(blockAllConfirmTimer);
+  resetBtnState();
 
-        currentFilterReason = reason;
-        await chrome.storage.local.set({ historyFilterReason: reason });
+  blockAllHistoryBtn.disabled = true;
+  blockAllHistoryBtn.title = '正在加入拉黑队列...';
 
-        applyHistoryFilter();
+  try {
+    const result = await chrome.runtime.sendMessage({
+      action: 'blockAllHistoryUsers',
+      users: usersToBlock,
+    });
+    if (result?.success) {
+      if (result.queued > 0) {
+        showStatus(`已将 ${result.queued} 个用户加入拉黑队列`);
+      } else if (result.total > 0) {
+        showStatus('历史用户均已拉黑或正在处理中');
+      } else {
+        showStatus('暂无可拉黑的历史用户');
       }
+    } else {
+      showStatus(result?.reason || '批量拉黑失败');
     }
-  });
-}
+  } catch {
+    showStatus('请求失败');
+  } finally {
+    blockAllHistoryBtn.disabled = false;
+    blockAllHistoryBtn.title = '拉黑列表';
+  }
+});
+
+const closeHistorySearch = setupSearch(
+  toggleSearchBtn,
+  historySearchContainer,
+  historySearchInput,
+  (query) => {
+    currentSearchQuery = query;
+    applyHistoryFilter();
+  },
+);
+
+const closeWhitelistSearch = setupSearch(
+  toggleWhitelistSearchBtn,
+  whitelistSearchContainer,
+  whitelistSearchInput,
+  (query) => {
+    currentWhitelistSearchQuery = query;
+    renderWhitelist();
+  },
+);
+
+const moreActionsBtn = document.getElementById('moreActionsBtn');
+const moreDropdown = document.getElementById('moreDropdown');
+
+filterHistoryBtn.addEventListener('click', () => {
+  filterDropdown.classList.toggle('open');
+  moreDropdown.classList.remove('open');
+});
+
+moreActionsBtn.addEventListener('click', () => {
+  moreDropdown.classList.toggle('open');
+  filterDropdown.classList.remove('open');
+});
+
+document.addEventListener('click', (e) => {
+  for (const [dropdown, toggle] of [
+    [filterDropdown, filterHistoryBtn],
+    [moreDropdown, moreActionsBtn],
+    [cloudFilterDropdown, filterCloudBtn],
+  ]) {
+    if (!dropdown.contains(e.target) && !toggle.contains(e.target)) {
+      dropdown.classList.remove('open');
+    }
+  }
+});
+
+moreDropdown.addEventListener('click', (e) => {
+  if (e.target.closest('.dropdown-option')) moreDropdown.classList.remove('open');
+});
+
+filterDropdown.addEventListener('click', async (e) => {
+  const option = e.target.closest('.dropdown-option');
+  if (!option || option.dataset.reason === currentFilterReason) return;
+  for (const opt of filterDropdown.querySelectorAll('.dropdown-option')) {
+    opt.classList.toggle('active', opt === option);
+  }
+  currentFilterReason = option.dataset.reason;
+  await chrome.storage.local.set({ historyFilterReason: currentFilterReason });
+  applyHistoryFilter();
+});
 
 function updateFilterOptions() {
-  if (!filterDropdown) return;
-
   const reasonsSet = new Set();
   let checkBlocked = currentBlockedUsersOnXSet.size > 0;
 
@@ -1391,17 +1228,12 @@ function renderHistoryPage() {
 
     if (handle) {
       const screenName = handle;
-      const blockBtn = el('button', { className: 'btn-block-x' });
-      blockBtn.dataset.screenName = screenName;
-
-      const isBlocked = currentBlockedUsersOnXSet.has(screenName);
-      blockBtn.textContent = isBlocked ? '已拉黑' : '拉黑';
-      blockBtn.classList.toggle('success', isBlocked);
-      blockBtn.title = isBlocked ? '点击解除拉黑' : '在 X 上拉黑该账号';
+      const blockBtn = el('button', { className: 'btn-block-x', dataset: { screenName } });
+      paintBlockBtn(blockBtn);
 
       blockBtn.onclick = async () => {
         const isCurrentlyBlocked = currentBlockedUsersOnXSet.has(screenName);
-        updateBlockBtns(screenName, { disabled: true, loading: true });
+        updateBlockBtns(screenName, true);
 
         try {
           const action = isCurrentlyBlocked ? 'unblockUserOnX' : 'blockUserOnX';
@@ -1486,10 +1318,10 @@ viewHistoryBtn.addEventListener('click', async () => {
   const items = await chrome.storage.local.get(
     getStorageDefaults('blockedHistory', 'blockedUsersOnX', 'historyFilterReason'),
   );
-  currentHistory = items.blockedHistory ?? [];
-  currentBlockedUsersOnXSet = new Set(items.blockedUsersOnX ?? []);
+  currentHistory = items.blockedHistory;
+  currentBlockedUsersOnXSet = new Set(items.blockedUsersOnX);
 
-  const oldReason = items.historyFilterReason || 'all';
+  const oldReason = items.historyFilterReason;
   currentFilterReason = oldReason;
   updateFilterOptions();
 
@@ -1502,16 +1334,11 @@ viewHistoryBtn.addEventListener('click', async () => {
 
 closeHistoryBtn.addEventListener('click', () => {
   historyModal.classList.remove('open');
-  clearTimeout(searchDebounceTimer);
-  if (historySearchContainer?.classList.contains('open')) {
-    historySearchContainer.classList.remove('open');
-    historySearchInput.value = '';
-    currentSearchQuery = '';
-  }
+  closeHistorySearch();
 });
 
 function renderWhitelist(animateIndex = -1, fadeIndex = -1) {
-  const query = currentWhitelistSearchQuery.trim().toLowerCase();
+  const query = currentWhitelistSearchQuery.trim();
   const cleanQuery = query.replace(/^[@\/]/v, '');
   const filteredWhitelist = whitelist.filter((handle) =>
     cleanQuery ? handle.toLowerCase().includes(cleanQuery) : true,
@@ -1636,19 +1463,14 @@ async function confirmEditWhitelist(inputEl, oldHandle) {
 
 openWhitelistBtn.addEventListener('click', async () => {
   const items = await chrome.storage.local.get(getStorageDefaults('whitelist'));
-  whitelist = items.whitelist ?? [];
+  whitelist = items.whitelist;
   renderWhitelist();
   whitelistModal.classList.add('open');
 });
 
 closeWhitelistBtn.addEventListener('click', () => {
   whitelistModal.classList.remove('open');
-  clearTimeout(whitelistSearchDebounceTimer);
-  if (whitelistSearchContainer?.classList.contains('open')) {
-    whitelistSearchContainer.classList.remove('open');
-    whitelistSearchInput.value = '';
-    currentWhitelistSearchQuery = '';
-  }
+  closeWhitelistSearch();
 });
 
 addWhitelistBtn.addEventListener('click', async () => {
@@ -1663,9 +1485,7 @@ addWhitelistBtn.addEventListener('click', async () => {
     await chrome.storage.local.set({ whitelist });
     renderWhitelist(whitelist.length - 1);
     newWhitelistUser.value = '';
-    if (whitelistScrollContainer) {
-      whitelistScrollContainer.scrollTop = whitelistScrollContainer.scrollHeight;
-    }
+    whitelistScrollContainer.scrollTop = whitelistScrollContainer.scrollHeight;
   } else {
     showStatus('该用户已在白名单中');
   }
@@ -1680,22 +1500,18 @@ newWhitelistUser.addEventListener('keydown', (e) => {
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
   if (changes.blockedCount) {
-    blockedCountEl.textContent = changes.blockedCount.newValue || 0;
+    blockedCountEl.textContent = changes.blockedCount.newValue ?? 0;
+  }
+  if (changes.autoBlockKeywords) {
+    autoBlockKeywords = new Set(changes.autoBlockKeywords.newValue ?? []);
   }
   if (changes.blockedUsersOnX) {
     currentBlockedUsersOnXSet = new Set(changes.blockedUsersOnX.newValue ?? []);
-    document.querySelectorAll('button.btn-block-x').forEach((btn) => {
-      const screenName = btn.dataset.screenName;
-      if (!screenName) return;
-      const isBlocked = currentBlockedUsersOnXSet.has(screenName);
-      btn.textContent = isBlocked ? '已拉黑' : '拉黑';
-      btn.classList.toggle('success', isBlocked);
-      btn.title = isBlocked ? '点击解除拉黑' : '在 X 上拉黑该账号';
-    });
+    document.querySelectorAll('button.btn-block-x').forEach(paintBlockBtn);
   }
   if (changes.blockedHistory && historyModal.classList.contains('open')) {
-    const newHistory = changes.blockedHistory.newValue || [];
-    const oldHistory = changes.blockedHistory.oldValue || [];
+    const newHistory = changes.blockedHistory.newValue ?? [];
+    const oldHistory = changes.blockedHistory.oldValue ?? [];
     const isNewItemAdded =
       newHistory.length > oldHistory.length ||
       (newHistory.length > 0 &&

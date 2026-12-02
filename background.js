@@ -1,6 +1,7 @@
 import {
   browserApi as chrome,
   extractCleanScreenName,
+  foldLegacyToggles,
   getLocalDateString,
   getStorageDefaults,
   parseKeywords,
@@ -9,14 +10,27 @@ import {
 } from './utils.js';
 
 const ALARM_NAME = 'cloudKeywordSync';
-let isSyncing = false;
+const AUTH_HEADER =
+  'Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA';
+const MAX_BLOCK_RETRIES = 5;
+const PAUSE_MS = 15 * 60 * 1000;
+const DAILY_LIMIT = 300;
+const BATCH_LIMIT = 30;
+const MAX_BLOCKED_USERS = 10000;
+const PERMANENT_ERROR_CODES = new Set([34, 50, 63]);
+const AUTH_ERROR_CODES = new Set([32, 89, 215, 353]);
+const AUTO_BLOCK_KEYS = [
+  'autoBlockQueue',
+  'autoBlockToday',
+  'autoBlockLastDate',
+  'autoBlockPausedUntil',
+  'autoBlockBatchCount',
+  'blockedUsersOnX',
+  'whitelist',
+];
 
-function getAuthHeaders() {
-  return {
-    authorization:
-      'Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA',
-  };
-}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let isSyncing = false;
 
 class AsyncQueue {
   queue = [];
@@ -30,12 +44,10 @@ class AsyncQueue {
   async process() {
     if (this.isProcessing) return;
     this.isProcessing = true;
-
     try {
       while (this.queue.length > 0) {
-        const task = this.queue.shift();
         try {
-          await task();
+          await this.queue.shift()();
         } catch (e) {
           console.error('[X-Blocker] Queue task error:', e);
         }
@@ -46,121 +58,85 @@ class AsyncQueue {
   }
 }
 
-const globalSpamCache = new Set();
 const storageQueue = new AsyncQueue();
-
-let inMemoryHistory = null;
-let inMemoryBlockedCount = null;
+let globalSpamCache = new Set();
+let inMemoryHistory = [];
+let inMemoryBlockedCount = 0;
 let pendingSpamBatch = [];
 let spamBatchTimer = null;
 const currentSessionToken = crypto.randomUUID();
 
 function syncGlobalSpamCache() {
-  globalSpamCache.clear();
-  for (const item of inMemoryHistory ?? []) {
-    if (item?.id) {
-      globalSpamCache.add(item.id);
-    }
-  }
-  for (const item of pendingSpamBatch) {
-    if (item?.id) {
-      globalSpamCache.add(item.id);
-    }
-  }
+  globalSpamCache = new Set([...inMemoryHistory, ...pendingSpamBatch].map((item) => item.id));
 }
 
 const initHistoryPromise = storageQueue.enqueue(async () => {
-  try {
-    const items = await chrome.storage.local.get(
-      getStorageDefaults('blockedCount', 'blockedHistory'),
-    );
-    inMemoryHistory = items.blockedHistory ?? [];
-    inMemoryBlockedCount = items.blockedCount ?? 0;
-    syncGlobalSpamCache();
-  } catch (e) {
-    console.error('[X-Blocker] Init history error:', e);
-    inMemoryHistory ??= [];
-    inMemoryBlockedCount ??= 0;
-  }
+  const items = await chrome.storage.local.get(
+    getStorageDefaults('blockedCount', 'blockedHistory'),
+  );
+  inMemoryHistory = items.blockedHistory;
+  inMemoryBlockedCount = items.blockedCount;
+  syncGlobalSpamCache();
 });
 
-async function ensureHistoryInitialized() {
-  if (inMemoryHistory === null) {
-    await initHistoryPromise;
-  }
-}
-
-async function saveHistoryState() {
-  try {
-    await chrome.storage.local.set({
-      blockedCount: inMemoryBlockedCount,
-      blockedHistory: inMemoryHistory,
-      _historyRev: currentSessionToken,
-    });
-  } catch (e) {
-    console.error('[X-Blocker] saveHistoryState error:', e);
-  }
+function saveHistoryState() {
+  return chrome.storage.local.set({
+    blockedCount: inMemoryBlockedCount,
+    blockedHistory: inMemoryHistory,
+    _historyRev: currentSessionToken,
+  });
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area !== 'local') return;
-
-  if (changes._historyRev && changes._historyRev.newValue === currentSessionToken) {
-    return;
-  }
+  if (area !== 'local' || changes._historyRev?.newValue === currentSessionToken) return;
 
   if (changes.blockedHistory) {
     inMemoryHistory = changes.blockedHistory.newValue ?? [];
     syncGlobalSpamCache();
   }
-
   if (changes.blockedCount) {
     inMemoryBlockedCount = changes.blockedCount.newValue ?? 0;
-  }
-
-  if (changes.whitelist) {
-    autoBlockManager.whitelistSet = new Set(changes.whitelist.newValue ?? []);
-  }
-
-  if (changes.blockedUsersOnX) {
-    autoBlockManager.blockedUsersSet = new Set(changes.blockedUsersOnX.newValue ?? []);
   }
 });
 
 async function doSync() {
   if (isSyncing) return { success: false, reason: 'busy' };
   isSyncing = true;
-
   try {
-    const success = await syncCloudKeywords();
-    return { success };
+    return { success: await syncCloudKeywords() };
   } finally {
     isSyncing = false;
   }
 }
 
-chrome.runtime.onInstalled.addListener(async () => {
+async function migrateLegacyCategoryToggles() {
+  const legacyKeys = ['cloudCategoryKeywords', 'cloudCategoryUsernames'];
+  const items = await chrome.storage.local.get(['cloudCategoryToggles', ...legacyKeys]);
+  if (!legacyKeys.some((k) => k in items)) return;
+  await chrome.storage.local.set({ cloudCategoryToggles: foldLegacyToggles(items) });
+  await chrome.storage.local.remove(legacyKeys);
+}
+
+chrome.runtime.onInstalled.addListener(async ({ reason }) => {
   chrome.alarms.create(ALARM_NAME, {
     delayInMinutes: 1,
     periodInMinutes: SYNC_INTERVAL_MINUTES,
   });
-
   chrome.alarms.create('autoBlockWatchdog', {
     delayInMinutes: 1,
     periodInMinutes: 1,
   });
 
-  if (chrome.contextMenus) {
-    await chrome.contextMenus.removeAll();
-    chrome.contextMenus.create({
-      id: 'addToBlocklist',
-      title: '添加「%s」到屏蔽词',
-      contexts: ['selection'],
-      documentUrlPatterns: ['*://*.twitter.com/*', '*://*.x.com/*'],
-    });
-  }
+  await chrome.contextMenus.removeAll();
+  chrome.contextMenus.create({
+    id: 'addToBlocklist',
+    title: '添加「%s」到屏蔽词',
+    contexts: ['selection'],
+    documentUrlPatterns: ['*://*.twitter.com/*', '*://*.x.com/*'],
+  });
 
-  doSync().catch(() => {});
+  if (reason === 'update') await migrateLegacyCategoryToggles();
+  doSync();
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
@@ -171,229 +147,128 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   }
 });
 
-const MAX_BLOCK_RETRIES = 5;
+const pausedState = () => ({ autoBlockPausedUntil: Date.now() + PAUSE_MS, autoBlockBatchCount: 0 });
 
 class AutoBlockManager {
   isProcessing = false;
-  dailyLimit = 300;
-  batchLimit = 30;
-  minDelayMs = 5000;
-  maxDelayMs = 10000;
-
-  queue = [];
-  blockedUsersSet = new Set();
-  whitelistSet = new Set();
   retryCounts = new Map();
-  countToday = 0;
-  batchCount = 0;
-  lastDate = '';
-  pausedUntil = 0;
-  initialized = false;
-  initPromise = null;
+  lock = Promise.resolve();
 
-  async checkDailyReset() {
-    const today = getLocalDateString();
-    if (this.lastDate !== today) {
-      this.lastDate = today;
-      this.countToday = 0;
-      this.batchCount = 0;
-      await this.saveState({
-        autoBlockLastDate: this.lastDate,
-        autoBlockToday: this.countToday,
-        autoBlockBatchCount: this.batchCount,
-      });
-    }
-  }
-
-  async refreshFromStorage() {
-    const items = await chrome.storage.local.get(
-      getStorageDefaults(
-        'autoBlockQueue',
-        'autoBlockToday',
-        'autoBlockLastDate',
-        'autoBlockPausedUntil',
-        'autoBlockBatchCount',
-        'blockedUsersOnX',
-        'whitelist',
-      ),
-    );
-
-    this.queue = items.autoBlockQueue ?? [];
-    this.countToday = items.autoBlockToday ?? 0;
-    this.lastDate = items.autoBlockLastDate ?? '';
-    this.pausedUntil = items.autoBlockPausedUntil ?? 0;
-    this.batchCount = items.autoBlockBatchCount ?? 0;
-    this.blockedUsersSet = new Set(items.blockedUsersOnX ?? []);
-    this.whitelistSet = new Set(items.whitelist ?? []);
-  }
-
-  async init() {
-    if (this.initialized) return;
-    this.initPromise ??= (async () => {
-      await this.refreshFromStorage();
-      await this.checkDailyReset();
-
-      this.initialized = true;
-    })();
-    await this.initPromise;
-  }
-
-  async saveState(updates) {
-    await chrome.storage.local.set(updates);
-  }
-
-  async updateBlockedUser(screenName, isBlock, extraUpdates = {}) {
-    await this.init();
-    this.blockedUsersSet[isBlock ? 'add' : 'delete'](screenName);
-    if (this.blockedUsersSet.size > 10000) {
-      const dropCount = this.blockedUsersSet.size - 10000;
-      this.blockedUsersSet = new Set(this.blockedUsersSet.values().drop(dropCount));
-    }
-    await this.saveState({ ...extraUpdates, blockedUsersOnX: Array.from(this.blockedUsersSet) });
+  update(fn) {
+    const run = this.lock.then(async () => {
+      const state = await chrome.storage.local.get(getStorageDefaults(...AUTO_BLOCK_KEYS));
+      const updates = {};
+      const today = getLocalDateString();
+      if (state.autoBlockLastDate !== today) {
+        Object.assign(updates, {
+          autoBlockLastDate: today,
+          autoBlockToday: 0,
+          autoBlockBatchCount: 0,
+        });
+        Object.assign(state, updates);
+      }
+      const result = fn(state, updates);
+      if (Object.keys(updates).length > 0) await chrome.storage.local.set(updates);
+      return result;
+    });
+    this.lock = run.catch(() => {});
+    return run;
   }
 
   async enqueueBatch(screenNames) {
-    await this.init();
-    if (!screenNames || screenNames.length === 0) return 0;
+    const queued = await this.update((state, updates) => {
+      const names = new Set(screenNames.map(extractCleanScreenName)).difference(
+        new Set(['', ...state.autoBlockQueue, ...state.blockedUsersOnX, ...state.whitelist]),
+      );
+      if (names.size > 0) updates.autoBlockQueue = [...state.autoBlockQueue, ...names];
+      return names.size;
+    });
+    if (queued > 0) this.process();
+    return queued;
+  }
 
-    const validNames = Array.from(new Set(screenNames.map(extractCleanScreenName))).filter(
-      (name) =>
-        name &&
-        !this.queue.includes(name) &&
-        !this.blockedUsersSet.has(name) &&
-        !this.whitelistSet.has(name),
-    );
+  markBlocked(screenName, isBlock, countsTowardLimits = false) {
+    return this.update((state, updates) => {
+      const blocked = new Set(state.blockedUsersOnX);
+      blocked.delete(screenName);
+      if (isBlock) blocked.add(screenName);
+      updates.blockedUsersOnX = [...blocked].slice(-MAX_BLOCKED_USERS);
+      if (countsTowardLimits) {
+        updates.autoBlockToday = state.autoBlockToday + 1;
+        updates.autoBlockBatchCount = state.autoBlockBatchCount + 1;
+      }
+    });
+  }
 
-    if (validNames.length > 0) {
-      this.queue.push(...validNames);
-      await this.saveState({ autoBlockQueue: this.queue });
-      this.process();
-    }
+  takeNext() {
+    return this.update((state, updates) => {
+      if (state.autoBlockPausedUntil > Date.now()) return null;
+      if (state.autoBlockToday >= DAILY_LIMIT) {
+        console.warn('[X-Blocker] Auto block daily limit reached.');
+        return null;
+      }
+      if (state.autoBlockBatchCount >= BATCH_LIMIT) {
+        console.warn('[X-Blocker] Auto block batch limit reached. Pausing for 15 mins.');
+        Object.assign(updates, pausedState());
+        return null;
+      }
+      const whitelist = new Set(state.whitelist);
+      const queue = state.autoBlockQueue.filter((name) => !whitelist.has(name));
+      const next = queue.shift() ?? null;
+      if (queue.length !== state.autoBlockQueue.length) updates.autoBlockQueue = queue;
+      return next;
+    });
+  }
 
-    return validNames.length;
+  pause(screenName, reason) {
+    console.warn(`[X-Blocker] ${reason} Pausing auto block for 15 mins.`);
+    return this.update((state, updates) => {
+      Object.assign(updates, pausedState(), {
+        autoBlockQueue: [screenName, ...state.autoBlockQueue.filter((n) => n !== screenName)],
+      });
+    });
+  }
+
+  requeue(screenName) {
+    return this.update((state, updates) => {
+      updates.autoBlockQueue = [...state.autoBlockQueue, screenName];
+    });
   }
 
   async process() {
     if (this.isProcessing) return;
     this.isProcessing = true;
-
     try {
-      try {
-        await this.init();
-
-        while (true) {
-          await this.refreshFromStorage();
-          await this.checkDailyReset();
-
-          const now = Date.now();
-          if (this.pausedUntil > now) {
-            const remainingSec = Math.ceil((this.pausedUntil - now) / 1000);
-            console.warn(`[X-Blocker] Auto block paused for ${remainingSec}s.`);
-            break;
-          }
-
-          if (this.countToday >= this.dailyLimit) {
-            console.warn('[X-Blocker] Auto block daily limit reached.');
-            break;
-          }
-
-          if (this.batchCount >= this.batchLimit) {
-            console.warn('[X-Blocker] Auto block batch limit reached. Pausing for 15 mins.');
-            this.pausedUntil = Date.now() + 15 * 60 * 1000;
-            this.batchCount = 0;
-            await this.saveState({
-              autoBlockPausedUntil: this.pausedUntil,
-              autoBlockBatchCount: this.batchCount,
-            });
-            break;
-          }
-
-          if (this.queue.length === 0) break;
-
-          const currentItem = this.queue.shift();
-          await this.saveState({ autoBlockQueue: this.queue });
-
-          if (this.whitelistSet.has(currentItem)) continue;
-
-          let outcome = null;
-          let failReason = '';
-          let pauseUntil = 0;
-          try {
-            const res = await handleBlockUser(currentItem, true);
-            if (res?.success) {
-              outcome = 'success';
-            } else if (res?.status === 429) {
-              outcome = 'rate-limited';
-              pauseUntil = Date.now() + 15 * 60 * 1000;
-            } else if (res?.permanent || (res?.status && res.status >= 400 && res.status < 500)) {
-              outcome = 'failed';
-              failReason = res?.reason ?? 'unknown';
-            } else {
-              outcome = 'transient';
-              failReason = res?.reason ?? 'unknown';
-            }
-          } catch (e) {
-            console.error('[X-Blocker] Auto block task execution error:', e);
-            outcome = 'transient';
-            failReason = 'task error';
-          }
-
-          if (outcome === 'success') {
-            this.retryCounts.delete(currentItem);
-            this.countToday++;
-            this.batchCount++;
-            await this.updateBlockedUser(currentItem, true, {
-              autoBlockQueue: this.queue,
-              autoBlockToday: this.countToday,
-              autoBlockBatchCount: this.batchCount,
-            });
-          } else if (outcome === 'rate-limited') {
-            console.warn('[X-Blocker] API rate limited (429). Pausing auto block for 15 mins.');
-            this.queue.unshift(currentItem);
-            this.pausedUntil = pauseUntil;
-            this.batchCount = 0;
-            await this.saveState({
-              autoBlockQueue: this.queue,
-              autoBlockPausedUntil: this.pausedUntil,
-              autoBlockBatchCount: this.batchCount,
-            });
-            break;
-          } else if (outcome === 'transient') {
-            const attempts = (this.retryCounts.get(currentItem) ?? 0) + 1;
-            this.retryCounts.set(currentItem, attempts);
-            if (attempts > MAX_BLOCK_RETRIES) {
-              console.error(
-                `[X-Blocker] Auto block giving up on ${currentItem} after ${attempts} attempts:`,
-                failReason,
-              );
-              this.retryCounts.delete(currentItem);
-              await this.saveState({ autoBlockQueue: this.queue });
-            } else {
-              console.warn(
-                `[X-Blocker] Auto block transient failure for ${currentItem}, retry ${attempts}/${MAX_BLOCK_RETRIES}:`,
-                failReason,
-              );
-              this.queue.push(currentItem);
-              await this.saveState({ autoBlockQueue: this.queue });
-              await new Promise((r) =>
-                setTimeout(r, Math.min(30_000, 5_000 * 2 ** (attempts - 1))),
-              );
-            }
+      for (let name = await this.takeNext(); name !== null; name = await this.takeNext()) {
+        const res = await handleBlockUser(name, true);
+        if (res.success) {
+          this.retryCounts.delete(name);
+          await this.markBlocked(name, true, true);
+        } else if (res.status === 429 || res.authFailed) {
+          await this.pause(name, res.reason);
+          break;
+        } else if (res.permanent || (res.status >= 400 && res.status < 500)) {
+          this.retryCounts.delete(name);
+          console.error('[X-Blocker] Auto block failed for', name, res.reason);
+        } else {
+          const attempts = (this.retryCounts.get(name) ?? 0) + 1;
+          if (attempts > MAX_BLOCK_RETRIES) {
+            this.retryCounts.delete(name);
+            console.error(`[X-Blocker] Auto block giving up on ${name}:`, res.reason);
           } else {
-            this.retryCounts.delete(currentItem);
-            console.error('[X-Blocker] Auto block failed for', currentItem, failReason);
-            await this.saveState({ autoBlockQueue: this.queue });
-          }
-
-          if (this.queue.length > 0) {
-            const delay =
-              Math.floor(Math.random() * (this.maxDelayMs - this.minDelayMs + 1)) + this.minDelayMs;
-            await new Promise((r) => setTimeout(r, delay));
+            this.retryCounts.set(name, attempts);
+            console.warn(
+              `[X-Blocker] Auto block retry ${attempts}/${MAX_BLOCK_RETRIES} for ${name}:`,
+              res.reason,
+            );
+            await this.requeue(name);
+            await sleep(Math.min(30_000, 5_000 * 2 ** (attempts - 1)));
           }
         }
-      } catch (e) {
-        console.error('[X-Blocker] AutoBlockManager process error:', e);
+        await sleep(5000 + Math.floor(Math.random() * 5001));
       }
+    } catch (e) {
+      console.error('[X-Blocker] AutoBlockManager process error:', e);
     } finally {
       this.isProcessing = false;
     }
@@ -401,14 +276,12 @@ class AutoBlockManager {
 }
 
 const autoBlockManager = new AutoBlockManager();
-autoBlockManager.init().then(() => {
-  autoBlockManager.process();
-});
+autoBlockManager.process();
 
-async function blockAllHistoryUsers(usersToBlock) {
-  const names = Array.isArray(usersToBlock) ? usersToBlock : [];
-  const queued = await autoBlockManager.enqueueBatch(names);
-  return { success: true, total: names.length, queued };
+async function handleManualBlock(screenName, isBlock) {
+  const res = await handleBlockUser(screenName, isBlock);
+  if (res.success) await autoBlockManager.markBlocked(res.screenName, isBlock);
+  return res;
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -417,11 +290,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
   if (message.action === 'blockUserOnX' || message.action === 'unblockUserOnX') {
-    handleBlockUser(message.screenName, message.action === 'blockUserOnX', true).then(sendResponse);
+    handleManualBlock(message.screenName, message.action === 'blockUserOnX').then(sendResponse);
     return true;
   }
   if (message.action === 'blockAllHistoryUsers') {
-    blockAllHistoryUsers(message.users).then(sendResponse);
+    autoBlockManager
+      .enqueueBatch(message.users)
+      .then((queued) => sendResponse({ success: true, total: message.users.length, queued }));
     return true;
   }
   if (message.action === 'recordSpam') {
@@ -431,10 +306,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
   if (message.action === 'clearSpamCache') {
-    if (spamBatchTimer) {
-      clearTimeout(spamBatchTimer);
-      spamBatchTimer = null;
-    }
+    clearTimeout(spamBatchTimer);
+    spamBatchTimer = null;
     pendingSpamBatch = [];
     notifyContentScripts({ action: 'clearLocalSentIds' });
     storageQueue
@@ -455,179 +328,133 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 });
 
 async function notifyContentScripts(message) {
-  const tabs = await chrome.tabs.query({
-    url: ['*://*.twitter.com/*', '*://*.x.com/*'],
-  });
+  const tabs = await chrome.tabs.query({ url: ['*://*.twitter.com/*', '*://*.x.com/*'] });
   for (const tab of tabs) {
     chrome.tabs.sendMessage(tab.id, message).catch(() => {});
   }
 }
 
 function handleRemoveSpamRecord(id, time) {
-  const isMatch = (item) => !(item.id === id && (!time || item.time === time));
+  const keep = (item) => !(item.id === id && (!time || item.time === time));
 
-  if (id) {
-    notifyContentScripts({ action: 'removeLocalSentId', id });
-  }
+  notifyContentScripts({ action: 'removeLocalSentId', id });
 
-  if (pendingSpamBatch.length > 0) {
-    const originalPendingLength = pendingSpamBatch.length;
-    pendingSpamBatch = pendingSpamBatch.filter(isMatch);
-    if (originalPendingLength > pendingSpamBatch.length && id) {
-      globalSpamCache.delete(id);
-    }
-  }
+  const pendingBefore = pendingSpamBatch.length;
+  pendingSpamBatch = pendingSpamBatch.filter(keep);
+  if (pendingSpamBatch.length < pendingBefore) globalSpamCache.delete(id);
 
   return storageQueue.enqueue(async () => {
-    await ensureHistoryInitialized();
-
-    const originalLength = inMemoryHistory.length;
-    inMemoryHistory = inMemoryHistory.filter(isMatch);
-
-    const removedCount = originalLength - inMemoryHistory.length;
+    const before = inMemoryHistory.length;
+    inMemoryHistory = inMemoryHistory.filter(keep);
+    const removedCount = before - inMemoryHistory.length;
     if (removedCount > 0) {
-      if (id) {
-        globalSpamCache.delete(id);
-      }
-      inMemoryBlockedCount = Math.max(0, (inMemoryBlockedCount ?? 0) - removedCount);
+      globalSpamCache.delete(id);
+      inMemoryBlockedCount = Math.max(0, inMemoryBlockedCount - removedCount);
       await saveHistoryState();
     }
     return { success: true };
   });
 }
 
-async function flushSpamBatch() {
-  if (spamBatchTimer) {
-    clearTimeout(spamBatchTimer);
-    spamBatchTimer = null;
-  }
-  if (pendingSpamBatch.length === 0) return;
+function flushSpamBatch() {
+  spamBatchTimer = null;
   const batch = pendingSpamBatch;
   pendingSpamBatch = [];
 
   return storageQueue.enqueue(async () => {
-    await ensureHistoryInitialized();
     inMemoryHistory.unshift(...batch.toReversed());
-    if (inMemoryHistory.length > 5000) {
-      const evicted = inMemoryHistory.slice(5000);
-      inMemoryHistory.length = 5000;
-      for (const item of evicted) {
-        if (item?.id) {
-          globalSpamCache.delete(item.id);
-        }
-      }
+    for (const item of inMemoryHistory.splice(5000)) {
+      globalSpamCache.delete(item.id);
     }
-    inMemoryBlockedCount = (inMemoryBlockedCount ?? 0) + batch.length;
+    inMemoryBlockedCount += batch.length;
     await saveHistoryState();
   });
 }
 
 async function handleRecordSpam(items) {
-  if (!items?.length) return;
-  await ensureHistoryInitialized();
+  await initHistoryPromise;
 
   const newSpams = [];
   for (const item of items) {
-    if (!item?.id || globalSpamCache.has(item.id)) continue;
+    if (globalSpamCache.has(item.id)) continue;
     globalSpamCache.add(item.id);
-    newSpams.push({
-      id: item.id,
-      text: item.text ? item.text.slice(0, 200) : '',
-      user: item.user || '',
-      displayName: item.displayName || '',
-      reason: item.reason || '',
-      time: item.time || Date.now(),
-      isAutoBlock: item.isAutoBlock === true,
-    });
+    newSpams.push({ ...item, text: item.text.slice(0, 200) });
   }
-
   if (newSpams.length === 0) return;
 
-  const autoBlockScreenNames = newSpams.filter((s) => s.isAutoBlock && s.user).map((s) => s.user);
-
-  if (autoBlockScreenNames.length > 0) {
-    autoBlockManager.enqueueBatch(autoBlockScreenNames);
-  }
+  const autoBlockNames = newSpams.filter((s) => s.isAutoBlock).map((s) => s.user);
+  if (autoBlockNames.length > 0) autoBlockManager.enqueueBatch(autoBlockNames);
 
   pendingSpamBatch.push(...newSpams);
-  if (!spamBatchTimer) {
-    spamBatchTimer = setTimeout(() => {
-      spamBatchTimer = null;
-      flushSpamBatch();
-    }, 50);
-  }
+  spamBatchTimer ??= setTimeout(flushSpamBatch, 50);
 }
 
-async function handleBlockUser(screenName, isBlock, persist = false) {
+async function handleBlockUser(screenName, isBlock) {
   try {
     const cleanName = extractCleanScreenName(screenName);
     if (!cleanName) {
       return { success: false, reason: '无效的用户名', permanent: true };
     }
-    const cookie = await chrome.cookies.get({
-      url: 'https://x.com',
-      name: 'ct0',
-    });
+    const cookie = await chrome.cookies.get({ url: 'https://x.com', name: 'ct0' });
     if (!cookie) {
-      return { success: false, reason: '无法获取身份凭证，请确保已登录 X' };
+      return { success: false, reason: '无法获取身份凭证，请确保已登录 X', authFailed: true };
     }
 
-    const endpoint = isBlock ? 'create.json' : 'destroy.json';
-    const headers = getAuthHeaders();
-
-    headers['x-csrf-token'] = cookie.value;
-    headers['content-type'] = 'application/x-www-form-urlencoded';
-
-    const response = await fetch(`https://x.com/i/api/1.1/blocks/${endpoint}`, {
-      method: 'POST',
-      headers,
-      credentials: 'include',
-      body: `screen_name=${encodeURIComponent(cleanName)}`,
-      signal: AbortSignal.timeout(15000),
-    });
+    const response = await fetch(
+      `https://x.com/i/api/1.1/blocks/${isBlock ? 'create' : 'destroy'}.json`,
+      {
+        method: 'POST',
+        headers: {
+          authorization: AUTH_HEADER,
+          'x-csrf-token': cookie.value,
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        credentials: 'include',
+        body: `screen_name=${encodeURIComponent(cleanName)}`,
+        signal: AbortSignal.timeout(15000),
+      },
+    );
+    const errors = (await response.json().catch(() => null))?.errors ?? [];
+    const codes = errors.map((e) => e.code);
 
     if (response.ok) {
-      try {
-        const data = await response.json();
-        if (data?.errors?.length > 0) {
-          const messages = data.errors
-            .map((e) => e.message)
-            .filter(Boolean)
-            .join('; ');
-          const PERMANENT_ERROR_CODES = new Set([34, 50, 63]);
-          const isPermanent = data.errors.every(
-            (e) => typeof e.code === 'number' && PERMANENT_ERROR_CODES.has(e.code),
-          );
-          return { success: false, reason: `API 错误: ${messages}`, permanent: isPermanent };
-        }
-      } catch {}
-      if (persist) await autoBlockManager.updateBlockedUser(cleanName, isBlock);
-      return { success: true, screenName: cleanName };
-    } else {
+      if (errors.length === 0) return { success: true, screenName: cleanName };
       return {
         success: false,
-        reason: `请求失败: HTTP ${response.status}`,
-        status: response.status,
+        reason: `API 错误: ${errors
+          .map((e) => e.message)
+          .filter(Boolean)
+          .join('; ')}`,
+        permanent: codes.every((c) => PERMANENT_ERROR_CODES.has(c)),
       };
     }
+
+    const authFailed =
+      response.status === 401 ||
+      (response.status === 403 &&
+        (codes.length === 0 || codes.some((c) => AUTH_ERROR_CODES.has(c))));
+    return {
+      success: false,
+      reason: authFailed
+        ? `登录状态失效 (HTTP ${response.status})，请重新登录 X`
+        : `请求失败: HTTP ${response.status}`,
+      status: response.status,
+      authFailed,
+    };
   } catch (error) {
-    return { success: false, reason: error instanceof Error ? error.message : String(error) };
+    return { success: false, reason: error.message };
   }
 }
 
-if (chrome.contextMenus) {
-  chrome.contextMenus.onClicked.addListener(async (info) => {
-    if (info.menuItemId === 'addToBlocklist' && info.selectionText) {
-      const inputKws = parseKeywords(info.selectionText);
-      if (inputKws.length === 0) return;
+chrome.contextMenus.onClicked.addListener(async (info) => {
+  if (info.menuItemId !== 'addToBlocklist') return;
+  const inputKws = parseKeywords(info.selectionText);
+  if (inputKws.length === 0) return;
 
-      const items = await chrome.storage.local.get(getStorageDefaults('keywords'));
-      const existing = parseKeywords(items.keywords);
-      const newKws = new Set(inputKws).difference(new Set(existing));
-      if (newKws.size > 0) {
-        existing.push(...newKws);
-        await chrome.storage.local.set({ keywords: existing.join('\n') });
-      }
-    }
-  });
-}
+  const items = await chrome.storage.local.get(getStorageDefaults('keywords'));
+  const existing = parseKeywords(items.keywords);
+  const newKws = new Set(inputKws).difference(new Set(existing));
+  if (newKws.size > 0) {
+    await chrome.storage.local.set({ keywords: [...existing, ...newKws].join('\n') });
+  }
+});

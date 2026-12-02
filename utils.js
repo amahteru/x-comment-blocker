@@ -52,13 +52,11 @@ export function getLocalDateString(d = new Date()) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-const STORAGE_DEFAULTS = {
+export const STORAGE_DEFAULTS = {
   keywords: '',
   cloudEnabled: true,
   cloudKeywords: '',
   cloudCategoryToggles: {},
-  cloudCategoryKeywords: true,
-  cloudCategoryUsernames: true,
   checkUsername: true,
   onlyComments: true,
   blockSpecialChars: false,
@@ -83,14 +81,14 @@ const STORAGE_DEFAULTS = {
   whitelist: [],
 };
 
-export function getResolvedCategoryToggles(items = {}) {
-  const toggles = { ...(items.cloudCategoryToggles ?? {}) };
-  if (items.cloudCategoryKeywords === false) {
-    toggles.常规屏蔽词 ??= false;
-  }
-  if (items.cloudCategoryUsernames === false) {
-    toggles.用户名 ??= false;
-  }
+export function foldLegacyToggles({
+  cloudCategoryToggles = {},
+  cloudCategoryKeywords,
+  cloudCategoryUsernames,
+}) {
+  const toggles = { ...cloudCategoryToggles };
+  if (cloudCategoryKeywords === false) toggles.常规屏蔽词 ??= false;
+  if (cloudCategoryUsernames === false) toggles.用户名 ??= false;
   return toggles;
 }
 
@@ -156,32 +154,24 @@ export function parseCategorizedKeywords(text) {
 }
 
 export async function syncCloudKeywords() {
-  const { cloudEnabled } = await browserApi.storage.local.get(getStorageDefaults('cloudEnabled'));
+  const { cloudEnabled, cloudETag } = await browserApi.storage.local.get(
+    getStorageDefaults('cloudEnabled', 'cloudETag'),
+  );
   if (!cloudEnabled) return false;
 
   try {
-    const headers = { Accept: 'application/vnd.github.v3.raw' };
-    const { cloudETag } = await browserApi.storage.local.get(getStorageDefaults('cloudETag'));
-    if (cloudETag) {
-      headers['If-None-Match'] = cloudETag;
-    }
-
     let resp;
     let isCDN = false;
-
     try {
       resp = await fetch(CLOUD_KEYWORDS_API, {
-        headers,
+        headers: {
+          Accept: 'application/vnd.github.v3.raw',
+          ...(cloudETag && { 'If-None-Match': cloudETag }),
+        },
         cache: 'no-store',
         signal: AbortSignal.timeout(15000),
       });
-
-      if (resp.status === 403 || resp.status === 429) {
-        throw new Error('API Rate Limit');
-      }
-      if (!resp.ok && resp.status !== 304) {
-        throw new Error(`API HTTP Error: ${resp.status}`);
-      }
+      if (!resp.ok && resp.status !== 304) throw new Error(`API HTTP Error: ${resp.status}`);
     } catch (apiError) {
       console.warn('[X-Blocker] API update failed, falling back to CDN:', apiError);
       isCDN = true;
@@ -189,68 +179,41 @@ export async function syncCloudKeywords() {
         cache: 'no-store',
         signal: AbortSignal.timeout(15000),
       });
-
-      if (!resp.ok) {
-        throw new Error(`CDN HTTP Error: ${resp.status}`);
-      }
+      if (!resp.ok) throw new Error(`CDN HTTP Error: ${resp.status}`);
     }
 
-    if (!isCDN && resp.status === 304) {
-      await browserApi.storage.local.set({
-        lastSyncTime: Date.now(),
-        syncStatus: 'ok',
-        syncError: '',
-      });
+    const syncOk = { lastSyncTime: Date.now(), syncStatus: 'ok', syncError: '' };
+    if (resp.status === 304) {
+      await browserApi.storage.local.set(syncOk);
       return true;
     }
 
     const text = await resp.text();
-    const newETag = isCDN ? '' : (resp.headers.get('ETag') ?? '');
-
-    const cloudList = parseKeywords(text);
-
     const storageItems = await browserApi.storage.local.get(
       getStorageDefaults('disabledCloudKeywords', 'autoBlockKeywords', 'keywords'),
     );
-
-    const normalizedLines = [];
-    for (const line of text.split('\n')) {
-      const cleaned = cleanInvisibleChars(line).trim();
-      if (cleaned) {
-        normalizedLines.push(cleaned);
-      }
-    }
-    const normalizedCloudKeywords = normalizedLines.join('\n');
-
-    const disabledCloudKeywords = storageItems.disabledCloudKeywords ?? [];
-    const autoBlockKeywords = storageItems.autoBlockKeywords ?? [];
-    const userKws = parseKeywords(storageItems.keywords);
-
-    const cloudListSet = new Set(cloudList);
-    const cleanedDisabled = disabledCloudKeywords.filter((k) => cloudListSet.has(k));
-    const userKwsSet = new Set(userKws);
-    const cleanedAutoBlock = autoBlockKeywords.filter(
-      (k) => cloudListSet.has(k) || userKwsSet.has(k),
-    );
+    const cloudList = new Set(parseKeywords(text));
+    const userKws = new Set(parseKeywords(storageItems.keywords));
 
     await browserApi.storage.local.set({
-      cloudKeywords: normalizedCloudKeywords,
-      disabledCloudKeywords: cleanedDisabled,
-      autoBlockKeywords: cleanedAutoBlock,
-      cloudETag: newETag,
-      lastSyncTime: Date.now(),
-      syncStatus: 'ok',
-      syncError: '',
+      ...syncOk,
+      cloudKeywords: text
+        .split('\n')
+        .map((line) => cleanInvisibleChars(line).trim())
+        .filter(Boolean)
+        .join('\n'),
+      disabledCloudKeywords: storageItems.disabledCloudKeywords.filter((k) => cloudList.has(k)),
+      autoBlockKeywords: storageItems.autoBlockKeywords.filter(
+        (k) => cloudList.has(k) || userKws.has(k),
+      ),
+      cloudETag: isCDN ? '' : (resp.headers.get('ETag') ?? ''),
     });
     return true;
   } catch (e) {
-    const isTimeout = e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError');
-    await browserApi.storage.local
-      .set({
-        syncStatus: 'error',
-        syncError: isTimeout ? '同步超时，请检查网络' : '网络连接失败',
-      })
-      .catch(() => {});
+    await browserApi.storage.local.set({
+      syncStatus: 'error',
+      syncError: e.name === 'TimeoutError' ? '同步超时，请检查网络' : '网络连接失败',
+    });
     return false;
   }
 }

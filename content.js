@@ -3,7 +3,6 @@
   const {
     browserApi: chrome,
     getStorageDefaults,
-    getResolvedCategoryToggles,
     parseKeywords,
     parseCategorizedKeywords,
     cleanInvisibleChars,
@@ -35,27 +34,8 @@
     return !!chrome.runtime?.id;
   }
 
-  function matchesBlocklist(text) {
-    if (blockRegexes.length === 0) return false;
-    return blockRegexes.some((regex) => regex.test(text));
-  }
-
-  function matchesAutoBlocklist(text) {
-    if (autoBlockRegexes.length === 0) return false;
-    return autoBlockRegexes.some((regex) => regex.test(text));
-  }
-
   function buildTrieRegex(plainKeywords) {
-    if (!plainKeywords?.length) return null;
-    const seen = new Set();
-    const MAX_KEYWORD_LENGTH = 1000;
-    for (const kw of plainKeywords) {
-      if (typeof kw !== 'string') continue;
-      const cleaned = kw.trim().toLowerCase();
-      if (cleaned && cleaned.length <= MAX_KEYWORD_LENGTH) seen.add(cleaned);
-    }
-    if (!seen.size) return null;
-    const sorted = Array.from(seen).sort((a, b) => a.length - b.length);
+    const sorted = Array.from(new Set(plainKeywords)).sort((a, b) => a.length - b.length);
 
     const pruned = [];
     for (const kw of sorted) {
@@ -86,39 +66,34 @@
           'cloudEnabled',
           'cloudKeywords',
           'cloudCategoryToggles',
-          'cloudCategoryKeywords',
-          'cloudCategoryUsernames',
           'autoBlockKeywords',
           'disabledCloudKeywords',
         ),
       );
 
       const userKws = parseKeywords(items.keywords);
-      const disabledCloudKws = items.disabledCloudKeywords ?? [];
-      let cloudKws = [];
+      const cloudKws = [];
       if (items.cloudEnabled) {
-        const categorized = parseCategorizedKeywords(items.cloudKeywords ?? '');
-        const toggles = getResolvedCategoryToggles(items);
-        const candidateCloudKws = [];
-        for (const [catName, list] of Object.entries(categorized)) {
-          if (toggles[catName] ?? true) {
-            candidateCloudKws.push(...list);
-          }
+        for (const [catName, list] of Object.entries(
+          parseCategorizedKeywords(items.cloudKeywords),
+        )) {
+          if (items.cloudCategoryToggles[catName] ?? true) cloudKws.push(...list);
         }
-        cloudKws = Array.from(new Set(candidateCloudKws).difference(new Set(disabledCloudKws)));
       }
 
-      const blockKeywordsSet = new Set([...cloudKws, ...userKws]);
+      const blockKeywordsSet = new Set(cloudKws)
+        .difference(new Set(items.disabledCloudKeywords))
+        .union(new Set(userKws));
       const blockKeywords = Array.from(blockKeywordsSet);
-      const rawAutoBlockKws = items.autoBlockKeywords ?? [];
-      const autoBlockKws = Array.from(new Set(rawAutoBlockKws).intersection(blockKeywordsSet));
+      const autoBlockKws = Array.from(
+        new Set(items.autoBlockKeywords).intersection(blockKeywordsSet),
+      );
 
       const newKey = `${blockKeywords.join('\n')}|AUTO:|${autoBlockKws.join('\n')}`;
       if (newKey === lastKeywordsKey) return;
       lastKeywordsKey = newKey;
 
       function buildRegexes(keywords) {
-        if (!keywords || keywords.length === 0) return [];
         const plainKeywords = [];
         const customRegexes = [];
 
@@ -131,15 +106,9 @@
           }
         }
 
-        const regexes = [];
-        if (plainKeywords.length > 0) {
-          const trieRegex = buildTrieRegex(plainKeywords);
-          if (trieRegex) regexes.push(trieRegex);
-        }
-        if (customRegexes.length > 0) {
-          regexes.push(...customRegexes);
-        }
-        return regexes;
+        return plainKeywords.length > 0
+          ? [buildTrieRegex(plainKeywords), ...customRegexes]
+          : customRegexes;
       }
 
       blockRegexes = buildRegexes(blockKeywords);
@@ -181,7 +150,7 @@
       blockEmoji = items.blockEmoji;
       blockGrok = items.blockGrok;
       filterEnabled = items.enabled;
-      whitelistSet = new Set(items.whitelist ?? []);
+      whitelistSet = new Set(items.whitelist);
 
       await mergeKeywords();
       filterTweets();
@@ -234,15 +203,8 @@
   })();
 
   chrome.runtime.onMessage.addListener((message) => {
-    if (!isExtensionAlive()) return;
-    if (message.action === 'removeLocalSentId' && message.id) {
-      localSentIds.delete(message.id);
-      return;
-    }
-    if (message.action === 'clearLocalSentIds') {
-      localSentIds.clear();
-      return;
-    }
+    if (message.action === 'removeLocalSentId') localSentIds.delete(message.id);
+    if (message.action === 'clearLocalSentIds') localSentIds.clear();
   });
 
   chrome.storage.onChanged.addListener((changes, area) => {
@@ -284,8 +246,6 @@
       changes.cloudEnabled ||
       changes.cloudKeywords ||
       changes.cloudCategoryToggles ||
-      changes.cloudCategoryKeywords ||
-      changes.cloudCategoryUsernames ||
       changes.autoBlockKeywords ||
       changes.disabledCloudKeywords
     ) {
@@ -300,7 +260,6 @@
   });
 
   function getTweetTextForKeywords(node) {
-    if (!node) return '';
     let text = '';
     const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
     let currentNode = walker.currentNode;
@@ -372,7 +331,6 @@
   }
 
   function matchesUserRegexes(displayName, cleanDisplayName, stableHandle, regexes) {
-    if (!regexes.length) return false;
     for (let i = 0; i < regexes.length; i++) {
       const r = regexes[i];
       if (displayName && r.test(displayName)) return true;
@@ -435,7 +393,7 @@
 
     const cleanDisplayName = displayName ? displayName.replace(displayNamePunctRegex, '') : '';
 
-    if (matchesAutoBlocklist(tweetBody)) {
+    if (autoBlockRegexes.some((r) => r.test(tweetBody))) {
       return createSpamResult(true, '内容屏蔽');
     }
 
@@ -446,7 +404,7 @@
       return createSpamResult(true, '昵称屏蔽');
     }
 
-    if (matchesBlocklist(tweetBody)) {
+    if (blockRegexes.some((r) => r.test(tweetBody))) {
       return createSpamResult(false, '内容屏蔽');
     }
 
@@ -693,7 +651,7 @@
             grokElement,
           )
         : null;
-      const isSpam = spamResult?.isSpam ?? false;
+      const isSpam = !!spamResult?.isSpam;
 
       state.quickHash = quickHash;
       state.isSpam = isSpam;
@@ -743,9 +701,7 @@
     }
 
     if (pendingSpam.length > 0) {
-      try {
-        chrome.runtime.sendMessage({ action: 'recordSpam', items: pendingSpam }).catch(() => {});
-      } catch {}
+      chrome.runtime.sendMessage({ action: 'recordSpam', items: pendingSpam }).catch(() => {});
     }
   }
 
