@@ -276,51 +276,44 @@ autoBlockManager.process();
 
 async function handleManualBlock(screenName, isBlock) {
   const res = await handleBlockUser(screenName, isBlock);
-  if (res.success) await autoBlockManager.markBlocked(res.screenName, isBlock);
+  if (res.success) await autoBlockManager.markBlocked(res.screenName, isBlock).catch(console.error);
   return res;
 }
 
+function handleClearSpamCache() {
+  clearTimeout(spamBatchTimer);
+  spamBatchTimer = null;
+  pendingSpamBatch = [];
+  notifyContentScripts({ action: 'clearLocalSentIds' });
+  return storageQueue.enqueue(async () => {
+    inMemoryHistory = [];
+    inMemoryBlockedCount = 0;
+    globalSpamCache.clear();
+    await saveHistoryState();
+    return { success: true };
+  });
+}
+
+const MESSAGE_HANDLERS = {
+  syncNow: doSync,
+  blockUserOnX: ({ screenName }) => handleManualBlock(screenName, true),
+  unblockUserOnX: ({ screenName }) => handleManualBlock(screenName, false),
+  blockAllHistoryUsers: async ({ users }) => ({
+    success: true,
+    total: users.length,
+    queued: await autoBlockManager.enqueueBatch(users),
+  }),
+  recordSpam: ({ items }) => handleRecordSpam(items),
+  clearSpamCache: handleClearSpamCache,
+  removeSpamRecord: ({ id, time }) => handleRemoveSpamRecord(id, time),
+};
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (message.action === 'syncNow') {
-    doSync().then(sendResponse);
-    return true;
-  }
-  if (message.action === 'blockUserOnX' || message.action === 'unblockUserOnX') {
-    handleManualBlock(message.screenName, message.action === 'blockUserOnX').then(sendResponse);
-    return true;
-  }
-  if (message.action === 'blockAllHistoryUsers') {
-    autoBlockManager
-      .enqueueBatch(message.users)
-      .then((queued) => sendResponse({ success: true, total: message.users.length, queued }));
-    return true;
-  }
-  if (message.action === 'recordSpam') {
-    handleRecordSpam(message.items)
-      .then(() => sendResponse({ success: true }))
-      .catch((e) => sendResponse({ success: false, error: e.message }));
-    return true;
-  }
-  if (message.action === 'clearSpamCache') {
-    clearTimeout(spamBatchTimer);
-    spamBatchTimer = null;
-    pendingSpamBatch = [];
-    notifyContentScripts({ action: 'clearLocalSentIds' });
-    storageQueue
-      .enqueue(async () => {
-        inMemoryHistory = [];
-        inMemoryBlockedCount = 0;
-        globalSpamCache.clear();
-        await saveHistoryState();
-        return { success: true };
-      })
-      .then(sendResponse);
-    return true;
-  }
-  if (message.action === 'removeSpamRecord') {
-    handleRemoveSpamRecord(message.id, message.time).then(sendResponse);
-    return true;
-  }
+  if (!Object.hasOwn(MESSAGE_HANDLERS, message.action)) return;
+  Promise.try(MESSAGE_HANDLERS[message.action], message)
+    .catch((e) => ({ success: false, reason: e.message }))
+    .then(sendResponse);
+  return true;
 });
 
 async function notifyContentScripts(message) {
