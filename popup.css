@@ -352,10 +352,6 @@ body {
   border-color: #a855f7;
 }
 
-.keyword-tag.regex-tag .tag-text {
-  color: var(--text);
-}
-
 .keyword-tag.regex-tag .tag-btn-edit:hover {
   color: #c084fc;
   background: rgb(192 132 252 / 12%);
@@ -472,20 +468,6 @@ body {
 
 .icon-btn-small {
   padding: 2px;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  border: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: all 0.2s;
-}
-
-.icon-btn-small:hover {
-  background: var(--btn-hover);
-  color: var(--text);
 }
 
 .settings-panel {
@@ -769,15 +751,15 @@ body {
   white-space: nowrap;
 }
 
+.btn-block-x:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .btn-block-x:hover:not(:disabled) {
   color: var(--danger);
   border-color: var(--danger);
   background: rgb(239 68 68 / 10%);
-}
-
-.btn-block-x:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
 }
 
 .btn-block-x.success {
@@ -787,7 +769,6 @@ body {
 }
 
 .history-item-text {
-  color: var(--text);
   overflow-wrap: anywhere;
   word-break: break-all;
 }
@@ -929,7 +910,6 @@ body.disabled .settings-panel {
 }
 
 .title-icon {
-  color: var(--text);
   flex-shrink: 0;
   transform: translateY(1px);
   margin-left: -1px;
@@ -949,7 +929,6 @@ body.disabled .settings-panel {
 
 .backup-label {
   font-size: 13px;
-  color: var(--text);
 }
 
 .backup-actions {
@@ -979,7 +958,6 @@ body.disabled .settings-panel {
 }
 
 #moreDropdown {
-  right: 28px;
   width: max-content;
 }
 
@@ -1000,7 +978,6 @@ body.disabled .settings-panel {
 .keyword-list.modal-keyword-list {
   max-height: none;
   padding: 0 0 24px 0;
-  gap: 8px;
   overflow: visible;
 }
 

@@ -340,7 +340,7 @@
       tweetBody,
     });
 
-    const cleanDisplayName = displayName ? displayName.replace(displayNamePunctRegex, '') : '';
+    const cleanDisplayName = displayName.replace(displayNamePunctRegex, '');
 
     if (autoBlockRegexes.some((r) => r.test(tweetBody))) {
       return createSpamResult(true, '内容屏蔽');
@@ -677,7 +677,7 @@
 
   function scheduleFilter() {
     if (!isExtensionAlive()) return;
-    if (filterTimer) clearTimeout(filterTimer);
+    clearTimeout(filterTimer);
     filterTimer = setTimeout(filterTweets, 0);
   }
 })();

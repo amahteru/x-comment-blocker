@@ -929,7 +929,6 @@ let filteredHistory = [];
 let currentBlockedUsersOnXSet = new Set();
 let historyNextIndex = 0;
 const HISTORY_PAGE_SIZE = 50;
-let isHistoryLoading = false;
 let currentFilterReason = 'all';
 let currentSearchQuery = '';
 
@@ -1116,7 +1115,7 @@ function highlightText(element, query) {
   while (walker.nextNode()) {
     const node = walker.currentNode;
     for (const match of node.textContent.matchAll(regex)) {
-      if (match[0].length) matches.push({ node, index: match.index, length: match[0].length });
+      matches.push({ node, index: match.index, length: match[0].length });
     }
   }
   matches.toReversed().forEach(({ node, index, length }) => {
@@ -1152,7 +1151,7 @@ function applyHistoryFilter() {
       const displayName = item.displayName?.toLowerCase() ?? '';
       return (
         text.includes(currentSearchQuery) ||
-        (cleanSearchQuery && handle?.includes(cleanSearchQuery)) ||
+        (cleanSearchQuery && handle.includes(cleanSearchQuery)) ||
         displayName.includes(currentSearchQuery)
       );
     });
@@ -1173,16 +1172,10 @@ function applyHistoryFilter() {
 }
 
 function renderHistoryPage() {
-  if (isHistoryLoading) return;
-  isHistoryLoading = true;
-
   const start = historyNextIndex;
   const end = Math.min(start + HISTORY_PAGE_SIZE, filteredHistory.length);
 
-  if (start >= filteredHistory.length) {
-    isHistoryLoading = false;
-    return;
-  }
+  if (start >= filteredHistory.length) return;
 
   const cleanSearchQuery = currentSearchQuery.replace(/^[@\/]/v, '');
   const targetHighlightQuery = cleanSearchQuery || currentSearchQuery;
@@ -1300,7 +1293,6 @@ function renderHistoryPage() {
     });
 
   historyNextIndex = end;
-  isHistoryLoading = false;
 }
 
 historyList.addEventListener('scroll', () => {
