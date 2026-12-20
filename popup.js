@@ -1270,9 +1270,9 @@ function renderHistoryPage() {
         .catch(() => {});
       div.remove();
 
-      const isMatch = (h) => !(h.id === item.id && (!item.time || h.time === item.time));
-      currentHistory = currentHistory.filter(isMatch);
-      filteredHistory = filteredHistory.filter(isMatch);
+      const keep = (h) => !(h.id === item.id && (!item.time || h.time === item.time));
+      currentHistory = currentHistory.filter(keep);
+      filteredHistory = filteredHistory.filter(keep);
 
       const oldReason = currentFilterReason;
       updateFilterOptions();
