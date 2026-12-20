@@ -242,12 +242,11 @@ function renderUserKeywords(animateIndex = -1, fadeIndex = -1) {
         if (tag.classList.contains('fade-out-tag')) return;
         tag.classList.remove('fade-in-tag');
         tag.classList.add('fade-out-tag');
-        const kwToRemove = kw;
         setTimeout(() => {
-          const idx = userKeywords.indexOf(kwToRemove);
+          const idx = userKeywords.indexOf(kw);
           if (idx !== -1) {
             userKeywords = userKeywords.toSpliced(idx, 1);
-            autoBlockKeywords.delete(kwToRemove);
+            autoBlockKeywords.delete(kw);
           }
           renderUserKeywords();
           saveKeywords();
@@ -258,7 +257,7 @@ function renderUserKeywords(animateIndex = -1, fadeIndex = -1) {
     const isRegex = isKeywordRegex(kw);
     const isAutoBlock = autoBlockKeywords.has(kw);
 
-    let tagChildren = [];
+    let tagChildren;
     if (isEditingAutoBlock) {
       const checkbox = el('input', {
         type: 'checkbox',
@@ -416,7 +415,7 @@ importFile.addEventListener('change', async (e) => {
 
   try {
     const content = await file.text();
-    let importedKeywords = [];
+    let importedKeywords;
     let importedAutoBlocks = [];
 
     try {
@@ -702,7 +701,7 @@ async function renderCloudKeywords() {
     const isDisabled = disabledList.includes(kw);
     const isAutoBlock = autoBlockKeywords.has(kw);
 
-    let tagChildren = [];
+    let tagChildren;
     if (isEditingCloudAutoBlock) {
       const checkbox = el('input', {
         type: 'checkbox',
@@ -1336,12 +1335,14 @@ closeHistoryBtn.addEventListener('click', () => {
   closeHistorySearch();
 });
 
-function renderWhitelist(animateIndex = -1, fadeIndex = -1) {
+function renderWhitelist(animateIndex = -1) {
   const query = currentWhitelistSearchQuery.trim();
   const cleanQuery = query.replace(/^[@\/]/v, '');
   const filteredWhitelist = whitelist.filter((handle) =>
     cleanQuery ? handle.toLowerCase().includes(cleanQuery) : true,
   );
+
+  whitelistCount.textContent = `(${whitelist.length})`;
 
   if (filteredWhitelist.length === 0) {
     whitelistList.replaceChildren(
@@ -1350,11 +1351,8 @@ function renderWhitelist(animateIndex = -1, fadeIndex = -1) {
         textContent: whitelist.length === 0 ? '暂无白名单用户' : '未找到匹配的白名单用户',
       }),
     );
-    whitelistCount.textContent = `(${whitelist.length})`;
     return;
   }
-
-  whitelistCount.textContent = `(${whitelist.length})`;
 
   const highlightRegex =
     (cleanQuery || query) && new RegExp(escapeRegExp(cleanQuery || query), 'giv');
@@ -1377,9 +1375,8 @@ function renderWhitelist(animateIndex = -1, fadeIndex = -1) {
       onclick: () => {
         itemEl.classList.remove('fade-in-tag');
         itemEl.classList.add('fade-out-tag');
-        const hToRemove = handle;
         setTimeout(async () => {
-          whitelist = whitelist.filter((h) => h !== hToRemove);
+          whitelist = whitelist.filter((h) => h !== handle);
           await chrome.storage.local.set({ whitelist });
           renderWhitelist();
         }, 200);
@@ -1389,7 +1386,7 @@ function renderWhitelist(animateIndex = -1, fadeIndex = -1) {
     const itemEl = el(
       'span',
       {
-        className: `keyword-tag${index === animateIndex ? ' fade-in-tag' : ''}${index === fadeIndex ? ' fade-in' : ''}`,
+        className: `keyword-tag${index === animateIndex ? ' fade-in-tag' : ''}`,
       },
       [textSpan, editBtn, delBtn],
     );

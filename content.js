@@ -248,7 +248,7 @@
     for (let i = 0; i < imgs.length; i++) {
       const img = imgs[i];
       const src = img.src || '';
-      if (src.includes('emoji') || src.includes('twemoji')) return true;
+      if (src.includes('emoji')) return true;
       if (img.alt && emojiRegex.test(img.alt)) return true;
     }
     return false;
@@ -549,7 +549,6 @@
         if (!specificTweets) {
           if (isDiscoverMoreHeader(tweet)) {
             isPastDiscoverMore = true;
-            isDiscoverMore = false;
           } else {
             isDiscoverMore = isPastDiscoverMore;
           }
@@ -656,10 +655,10 @@
             id: uniqueId,
             text: normalizedBody,
             user: stableHandle || userName,
-            displayName: displayName || '',
+            displayName,
             reason: blockReason,
             time: Date.now(),
-            isAutoBlock: isAutoBlock,
+            isAutoBlock,
           });
         }
       } else {

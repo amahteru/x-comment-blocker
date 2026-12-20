@@ -217,7 +217,6 @@ body {
   min-width: 0;
   width: 100%;
   height: 28px;
-  box-sizing: border-box;
 }
 
 .keyword-tag.fade-out-tag {
@@ -521,8 +520,7 @@ body {
 }
 
 .section-label svg,
-.settings-title svg,
-.control-group label svg {
+.settings-title svg {
   position: relative;
   top: 1px;
 }
