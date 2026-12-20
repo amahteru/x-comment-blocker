@@ -146,7 +146,7 @@ export function parseCategorizedKeywords(text) {
     result[currentCategory].push(item);
   }
 
-  if (result.常规屏蔽词 && result.常规屏蔽词.length === 0 && Object.keys(result).length > 1) {
+  if (result.常规屏蔽词.length === 0 && Object.keys(result).length > 1) {
     delete result.常规屏蔽词;
   }
 

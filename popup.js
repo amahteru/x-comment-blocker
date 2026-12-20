@@ -1330,9 +1330,7 @@ closeHistoryBtn.addEventListener('click', () => {
 function renderWhitelist(animateIndex = -1) {
   const query = currentWhitelistSearchQuery.trim();
   const cleanQuery = query.replace(/^[@\/]/v, '');
-  const filteredWhitelist = whitelist.filter((handle) =>
-    cleanQuery ? handle.toLowerCase().includes(cleanQuery) : true,
-  );
+  const filteredWhitelist = whitelist.filter((handle) => handle.toLowerCase().includes(cleanQuery));
 
   whitelistCount.textContent = `(${whitelist.length})`;
 
@@ -1503,7 +1501,6 @@ chrome.storage.onChanged.addListener((changes, area) => {
     const isNewItemAdded =
       newHistory.length > oldHistory.length ||
       (newHistory.length > 0 &&
-        oldHistory.length > 0 &&
         newHistory.length === oldHistory.length &&
         newHistory[0].id !== oldHistory[0].id);
 

@@ -313,7 +313,7 @@
     userName,
     isStatusPage,
     isMainTweet,
-    grokElement = null,
+    grokElement,
   ) {
     const tweetBody = cleanInvisibleChars(rawTweetText);
     let stableHandle = '';

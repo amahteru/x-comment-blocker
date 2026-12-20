@@ -707,8 +707,6 @@ body {
 .history-display-name {
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: clip;
-  flex-shrink: 1;
   min-width: 0;
 }
 
