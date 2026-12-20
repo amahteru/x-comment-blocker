@@ -648,7 +648,7 @@ body {
   animation: spin 1s linear infinite;
 }
 
-#sync-btn {
+#syncBtn {
   margin-right: 8px;
 }
 
@@ -839,7 +839,7 @@ body.disabled .settings-panel {
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: 8px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 50%);
   z-index: 100;
   padding: 4px;
   flex-direction: column;

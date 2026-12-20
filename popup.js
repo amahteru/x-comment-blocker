@@ -27,7 +27,7 @@ const ICON_CHECK =
 const ICON_BAN =
   '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"></line></svg>';
 
-function setSafeHtml(element, html) {
+function setHtml(element, html) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   element.replaceChildren(...doc.body.childNodes);
 }
@@ -53,7 +53,7 @@ const blockGrokEl = document.getElementById('blockGrok');
 const enableToggleEl = document.getElementById('enableToggle');
 const cloudToggleEl = document.getElementById('cloudToggle');
 const cloudInfoEl = document.getElementById('cloudInfo');
-const syncBtn = document.getElementById('sync-btn');
+const syncBtn = document.getElementById('syncBtn');
 const statusEl = document.getElementById('status');
 const blockedCountEl = document.getElementById('blockedCount');
 const resetCountBtn = document.getElementById('resetCount');
@@ -94,7 +94,7 @@ let isEditingCloudAutoBlock = false;
 
 let currentCloudSearchQuery = '';
 
-let statusTimer = 0;
+let statusTimer = null;
 function showStatus(text) {
   statusEl.textContent = text;
   statusEl.classList.add('visible');
@@ -183,7 +183,7 @@ function el(tag, props = {}, children) {
     Object.assign(element.dataset, dataset);
   }
   if (innerHTML) {
-    setSafeHtml(element, innerHTML);
+    setHtml(element, innerHTML);
   }
   if (children) {
     element.append(...children);
@@ -212,7 +212,7 @@ function updateBlockBtns(screenName, loading = false) {
     `button.btn-block-x[data-screen-name="${screenName}"]`,
   )) {
     btn.disabled = loading;
-    if (loading) btn.textContent = '请求中...';
+    if (loading) btn.textContent = '请求中…';
     else paintBlockBtn(btn);
   }
 }
@@ -535,14 +535,14 @@ importAllFile.addEventListener('change', async (e) => {
       try {
         await chrome.storage.local.set(sanitized);
       } catch {
-        showStatus('恢复失败:文件数据超出存储容量,原有数据未受影响');
+        showStatus('恢复失败，文件数据超出存储容量，原有数据未受影响');
         return;
       }
       const staleKeys = currentKeys.filter((k) => !(k in sanitized));
       if (staleKeys.length > 0) {
         chrome.storage.local.remove(staleKeys).catch(() => {});
       }
-      showStatus('全量恢复成功,重新加载中...');
+      showStatus('全量恢复成功，重新加载中…');
       setTimeout(() => {
         window.location.reload();
       }, 1500);
@@ -842,7 +842,7 @@ async function triggerCloudSync(manual = false) {
   updateCloudInfo();
 
   if (syncBtn.classList.contains('syncing')) {
-    const startTime = parseInt(syncBtn.dataset.syncStartTime || Date.now(), 10);
+    const startTime = Number(syncBtn.dataset.syncStartTime || Date.now());
     const elapsed = Date.now() - startTime;
     const animationDuration = 1000;
     const mod = elapsed % animationDuration;
@@ -948,11 +948,11 @@ let currentWhitelistSearchQuery = '';
 
 let isConfirmingBlockAll = false;
 let blockAllConfirmTimer = null;
-const originalHtml = blockAllHistoryBtn.innerHTML;
+const blockAllBtnHtml = blockAllHistoryBtn.innerHTML;
 
-const resetBtnState = () => {
+const resetBlockAllBtn = () => {
   isConfirmingBlockAll = false;
-  setSafeHtml(blockAllHistoryBtn, originalHtml);
+  setHtml(blockAllHistoryBtn, blockAllBtnHtml);
   blockAllHistoryBtn.classList.remove('danger-confirm');
 };
 
@@ -969,21 +969,21 @@ blockAllHistoryBtn.addEventListener('click', async (e) => {
   if (!isConfirmingBlockAll) {
     e.stopPropagation();
     isConfirmingBlockAll = true;
-    setSafeHtml(
+    setHtml(
       blockAllHistoryBtn,
       `<svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>确认拉黑(${usersToBlock.length})`,
     );
     blockAllHistoryBtn.classList.add('danger-confirm');
 
-    blockAllConfirmTimer = setTimeout(resetBtnState, 3000);
+    blockAllConfirmTimer = setTimeout(resetBlockAllBtn, 3000);
     return;
   }
 
   clearTimeout(blockAllConfirmTimer);
-  resetBtnState();
+  resetBlockAllBtn();
 
   blockAllHistoryBtn.disabled = true;
-  blockAllHistoryBtn.title = '正在加入拉黑队列...';
+  blockAllHistoryBtn.title = '正在加入拉黑队列…';
 
   try {
     const result = await chrome.runtime.sendMessage({
@@ -1290,9 +1290,9 @@ function renderHistoryPage() {
       }
     };
 
-    fragment.appendChild(div);
+    fragment.append(div);
   }
-  historyList.appendChild(fragment);
+  historyList.append(fragment);
 
   newSpans
     .filter((span) => span.scrollWidth > span.clientWidth)
@@ -1312,7 +1312,7 @@ historyList.addEventListener('scroll', () => {
 
 viewHistoryBtn.addEventListener('click', async () => {
   historyModal.classList.add('open');
-  historyList.replaceChildren(emptyHistoryHint('加载中...'));
+  historyList.replaceChildren(emptyHistoryHint('加载中…'));
 
   const items = await chrome.storage.local.get(
     getStorageDefaults('blockedHistory', 'blockedUsersOnX', 'historyFilterReason'),
