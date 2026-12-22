@@ -975,7 +975,7 @@ body.disabled .settings-panel {
 
 .keyword-list.modal-keyword-list {
   max-height: none;
-  padding: 0 0 24px 0;
+  padding: 0 0 24px;
   overflow: visible;
 }
 

@@ -6,6 +6,7 @@ const CLOUD_KEYWORDS_CDN =
   'https://fastly.jsdelivr.net/gh/amahteru/x-comment-blocker@main/keywords.txt';
 export const SYNC_INTERVAL_MINUTES = 360;
 export const SYNC_INTERVAL_MS = SYNC_INTERVAL_MINUTES * 60 * 1000;
+export const FETCH_TIMEOUT_MS = 15000;
 const invisibleCharsRegex = /\p{Default_Ignorable_Code_Point}/gv;
 const hasInvisibleCharsRegex = /\p{Default_Ignorable_Code_Point}/v;
 
@@ -113,11 +114,7 @@ export function parseKeywords(text) {
   for (const line of text.split('\n')) {
     const k = cleanInvisibleChars(line).trim();
     if (!k || k === '#' || isCategoryHeader(k)) continue;
-    if (isKeywordRegex(k)) {
-      result.push(k);
-    } else {
-      result.push(k.toLowerCase());
-    }
+    result.push(isKeywordRegex(k) ? k : k.toLowerCase());
   }
   return result;
 }
@@ -160,39 +157,40 @@ export async function syncCloudKeywords() {
   if (!cloudEnabled) return false;
 
   try {
-    let resp;
+    let response;
     let isCDN = false;
     try {
-      resp = await fetch(CLOUD_KEYWORDS_API, {
+      response = await fetch(CLOUD_KEYWORDS_API, {
         headers: {
           Accept: 'application/vnd.github.v3.raw',
           ...(cloudETag && { 'If-None-Match': cloudETag }),
         },
         cache: 'no-store',
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       });
-      if (!resp.ok && resp.status !== 304) throw new Error(`API HTTP Error: ${resp.status}`);
+      if (!response.ok && response.status !== 304)
+        throw new Error(`API HTTP Error: ${response.status}`);
     } catch (apiError) {
       console.warn('[x-comment-blocker] API update failed, falling back to CDN:', apiError);
       isCDN = true;
-      resp = await fetch(`${CLOUD_KEYWORDS_CDN}?t=${Date.now()}`, {
+      response = await fetch(`${CLOUD_KEYWORDS_CDN}?t=${Date.now()}`, {
         cache: 'no-store',
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       });
-      if (!resp.ok) throw new Error(`CDN HTTP Error: ${resp.status}`);
+      if (!response.ok) throw new Error(`CDN HTTP Error: ${response.status}`);
     }
 
     const syncOk = { lastSyncTime: Date.now(), syncStatus: 'ok', syncError: '' };
-    if (resp.status === 304) {
+    if (response.status === 304) {
       await browserApi.storage.local.set(syncOk);
       return true;
     }
 
-    const text = await resp.text();
+    const text = await response.text();
     const storageItems = await browserApi.storage.local.get(
       getStorageDefaults('disabledCloudKeywords', 'autoBlockKeywords', 'keywords'),
     );
-    const cloudList = new Set(parseKeywords(text));
+    const cloudSet = new Set(parseKeywords(text));
     const userKws = new Set(parseKeywords(storageItems.keywords));
 
     await browserApi.storage.local.set({
@@ -202,11 +200,11 @@ export async function syncCloudKeywords() {
         .map((line) => cleanInvisibleChars(line).trim())
         .filter(Boolean)
         .join('\n'),
-      disabledCloudKeywords: storageItems.disabledCloudKeywords.filter((k) => cloudList.has(k)),
+      disabledCloudKeywords: storageItems.disabledCloudKeywords.filter((k) => cloudSet.has(k)),
       autoBlockKeywords: storageItems.autoBlockKeywords.filter(
-        (k) => cloudList.has(k) || userKws.has(k),
+        (k) => cloudSet.has(k) || userKws.has(k),
       ),
-      cloudETag: isCDN ? '' : (resp.headers.get('ETag') ?? ''),
+      cloudETag: isCDN ? '' : (response.headers.get('ETag') ?? ''),
     });
     return true;
   } catch (e) {

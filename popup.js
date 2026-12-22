@@ -13,6 +13,8 @@ import {
   SYNC_INTERVAL_MS,
 } from './utils.js';
 
+const BLOCKED_ON_X_REASON = '__blocked_on_x__';
+
 let userKeywords = [];
 let autoBlockKeywords = new Set();
 let isEditingAutoBlock = false;
@@ -68,7 +70,7 @@ const openWhitelistBtn = document.getElementById('openWhitelistBtn');
 const whitelistModal = document.getElementById('whitelistModal');
 const closeWhitelistBtn = document.getElementById('closeWhitelist');
 const whitelistCount = document.getElementById('whitelistCount');
-const newWhitelistUser = document.getElementById('newWhitelistUser');
+const newWhitelistInput = document.getElementById('newWhitelistUser');
 const addWhitelistBtn = document.getElementById('addWhitelistBtn');
 const whitelistList = document.getElementById('whitelistList');
 const whitelistScrollContainer = document.getElementById('whitelistScrollContainer');
@@ -452,8 +454,8 @@ importFile.addEventListener('change', async (e) => {
     } else {
       showStatus('未发现新词，词库已包含这些内容');
     }
-  } catch (err) {
-    console.error('[x-comment-blocker] Import error:', err);
+  } catch (e) {
+    console.error('[x-comment-blocker] Import error:', e);
     showStatus('导入失败，文件格式有误');
   } finally {
     importFile.value = '';
@@ -634,7 +636,7 @@ function updateCloudFilterDropdown(categorized) {
   const options = categories.map((catName) => {
     const isActive = cloudCategoryToggles[catName] ?? true;
     return el('div', {
-      className: `dropdown-option ${isActive ? 'active' : ''}`,
+      className: `dropdown-option${isActive ? ' active' : ''}`,
       textContent: catName,
       onclick: async (e) => {
         e.stopPropagation();
@@ -679,11 +681,9 @@ async function renderCloudKeywords() {
         textContent: currentCloudSearchQuery ? '没有找到匹配的屏蔽词' : '暂无云端屏蔽词',
       }),
     );
-    if (currentCloudSearchQuery) {
-      cloudModalSubtitle.textContent = `(搜索到 ${cloudList.length} 个词)`;
-    } else {
-      cloudModalSubtitle.textContent = '';
-    }
+    cloudModalSubtitle.textContent = currentCloudSearchQuery
+      ? `(搜索到 ${cloudList.length} 个词)`
+      : '';
     return;
   }
 
@@ -1075,14 +1075,14 @@ function updateFilterOptions() {
     const item = currentHistory[i];
     if (item.reason) reasonsSet.add(item.reason);
     if (checkBlocked && currentBlockedUsersOnXSet.has(extractCleanScreenName(item.user))) {
-      reasonsSet.add('__blocked_on_x__');
+      reasonsSet.add(BLOCKED_ON_X_REASON);
       checkBlocked = false;
     }
   }
 
   const reasons = Array.from(reasonsSet).sort((a, b) => {
-    if (a === '__blocked_on_x__') return -1;
-    if (b === '__blocked_on_x__') return 1;
+    if (a === BLOCKED_ON_X_REASON) return -1;
+    if (b === BLOCKED_ON_X_REASON) return 1;
     return a.localeCompare(b);
   });
 
@@ -1091,16 +1091,16 @@ function updateFilterOptions() {
   }
 
   const allOption = el('div', {
-    className: `dropdown-option ${currentFilterReason === 'all' ? 'active' : ''}`,
+    className: `dropdown-option${currentFilterReason === 'all' ? ' active' : ''}`,
     dataset: { reason: 'all' },
     textContent: '全部原因',
   });
 
   const optionNodes = reasons.map((reason) =>
     el('div', {
-      className: `dropdown-option ${currentFilterReason === reason ? 'active' : ''}`,
+      className: `dropdown-option${currentFilterReason === reason ? ' active' : ''}`,
       dataset: { reason },
-      textContent: reason === '__blocked_on_x__' ? '已拉黑' : reason,
+      textContent: reason === BLOCKED_ON_X_REASON ? '已拉黑' : reason,
     }),
   );
 
@@ -1133,7 +1133,7 @@ function applyHistoryFilter() {
   let filtered = currentHistory;
 
   if (currentFilterReason !== 'all') {
-    if (currentFilterReason === '__blocked_on_x__') {
+    if (currentFilterReason === BLOCKED_ON_X_REASON) {
       filtered = filtered.filter((item) => {
         const screenName = extractCleanScreenName(item.user);
         return currentBlockedUsersOnXSet.has(screenName);
@@ -1437,14 +1437,11 @@ async function confirmEditWhitelist(inputEl, oldHandle) {
     if (whitelist[oldIndex] !== newVal) {
       whitelist[oldIndex] = newVal;
       await chrome.storage.local.set({ whitelist });
-      renderWhitelist();
-    } else {
-      renderWhitelist();
     }
   } else {
     showStatus('该用户已在白名单中');
-    renderWhitelist();
   }
+  renderWhitelist();
 }
 
 openWhitelistBtn.addEventListener('click', async () => {
@@ -1460,7 +1457,7 @@ closeWhitelistBtn.addEventListener('click', () => {
 });
 
 addWhitelistBtn.addEventListener('click', async () => {
-  const val = newWhitelistUser.value;
+  const val = newWhitelistInput.value;
   const handle = extractCleanScreenName(val);
   if (!handle) {
     showStatus('请输入有效的用户名');
@@ -1470,14 +1467,14 @@ addWhitelistBtn.addEventListener('click', async () => {
     whitelist.push(handle);
     await chrome.storage.local.set({ whitelist });
     renderWhitelist(whitelist.length - 1);
-    newWhitelistUser.value = '';
+    newWhitelistInput.value = '';
     whitelistScrollContainer.scrollTop = whitelistScrollContainer.scrollHeight;
   } else {
     showStatus('该用户已在白名单中');
   }
 });
 
-newWhitelistUser.addEventListener('keydown', (e) => {
+newWhitelistInput.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
     addWhitelistBtn.click();
   }

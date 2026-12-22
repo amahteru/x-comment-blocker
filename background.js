@@ -1,6 +1,7 @@
 import {
   browserApi as chrome,
   extractCleanScreenName,
+  FETCH_TIMEOUT_MS,
   foldLegacyToggles,
   getLocalDateString,
   getStorageDefaults,
@@ -17,6 +18,8 @@ const PAUSE_MS = 15 * 60 * 1000;
 const DAILY_LIMIT = 300;
 const BATCH_LIMIT = 30;
 const MAX_BLOCKED_USERS = 10000;
+const MAX_HISTORY_ITEMS = 5000;
+const X_URL_PATTERNS = ['*://*.twitter.com/*', '*://*.x.com/*'];
 const PERMANENT_ERROR_CODES = new Set([34, 50, 63]);
 const AUTH_ERROR_CODES = new Set([32, 89, 215, 353]);
 const AUTO_BLOCK_KEYS = [
@@ -137,7 +140,7 @@ chrome.runtime.onInstalled.addListener(async ({ reason }) => {
     id: 'addToBlocklist',
     title: '添加「%s」到屏蔽词',
     contexts: ['selection'],
-    documentUrlPatterns: ['*://*.twitter.com/*', '*://*.x.com/*'],
+    documentUrlPatterns: X_URL_PATTERNS,
   });
 
   if (reason === 'update') await migrateLegacyCategoryToggles();
@@ -276,7 +279,11 @@ autoBlockManager.process();
 
 async function handleManualBlock(screenName, isBlock) {
   const res = await handleBlockUser(screenName, isBlock);
-  if (res.success) await autoBlockManager.markBlocked(res.screenName, isBlock).catch(console.error);
+  if (res.success) {
+    await autoBlockManager.markBlocked(res.screenName, isBlock).catch((e) => {
+      console.error('[x-comment-blocker] markBlocked error:', e);
+    });
+  }
   return res;
 }
 
@@ -317,7 +324,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 });
 
 async function notifyContentScripts(message) {
-  const tabs = await chrome.tabs.query({ url: ['*://*.twitter.com/*', '*://*.x.com/*'] });
+  const tabs = await chrome.tabs.query({ url: X_URL_PATTERNS });
   for (const tab of tabs) {
     chrome.tabs.sendMessage(tab.id, message).catch(() => {});
   }
@@ -352,7 +359,7 @@ function flushSpamBatch() {
 
   return storageQueue.enqueue(async () => {
     inMemoryHistory.unshift(...batch.toReversed());
-    for (const item of inMemoryHistory.splice(5000)) {
+    for (const item of inMemoryHistory.splice(MAX_HISTORY_ITEMS)) {
       globalSpamCache.delete(item.id);
     }
     inMemoryBlockedCount += batch.length;
@@ -400,7 +407,7 @@ async function handleBlockUser(screenName, isBlock) {
         },
         credentials: 'include',
         body: `screen_name=${encodeURIComponent(cleanName)}`,
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       },
     );
     const errors = (await response.json().catch(() => null))?.errors ?? [];
@@ -430,8 +437,8 @@ async function handleBlockUser(screenName, isBlock) {
       status: response.status,
       authFailed,
     };
-  } catch (error) {
-    return { success: false, reason: error.message };
+  } catch (e) {
+    return { success: false, reason: e.message };
   }
 }
 

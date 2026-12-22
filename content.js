@@ -61,7 +61,7 @@
 
     function stringify(node) {
       const keys = Object.keys(node);
-      if (!keys.length) return '';
+      if (keys.length === 0) return '';
       const branches = keys.map((k) => escapeRegExp(k) + stringify(node[k]));
       return branches.length > 1 ? `(?:${branches.join('|')})` : branches[0];
     }
@@ -504,11 +504,7 @@
       !isDiscoverMore && !tweetStateMap.get(tweet)?.isMainTweet && prev && isCellHidden(prev);
     const isHiddenReply = isPrevHidden && isReplyToParent(tweet, article, prev);
 
-    if (isHiddenReply) {
-      tweet.classList.add('x-comment-blocker-hidden-reply');
-    } else {
-      tweet.classList.remove('x-comment-blocker-hidden-reply');
-    }
+    tweet.classList.toggle('x-comment-blocker-hidden-reply', !!isHiddenReply);
     tweet.classList.remove('x-comment-blocker-hidden');
   }
 
