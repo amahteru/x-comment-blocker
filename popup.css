@@ -142,8 +142,8 @@ body {
   border-radius: 6px;
   cursor: pointer;
   transition:
-    color 0.15s,
-    border-color 0.15s;
+    color 0.2s,
+    border-color 0.2s;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -297,7 +297,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: background 0.15s;
+  transition: background 0.2s;
   width: 20px;
   height: 20px;
   font-size: 11px;
@@ -335,7 +335,7 @@ body {
 }
 
 .keyword-tag.is-autoblock:hover {
-  border-color: #eb4747;
+  border-color: var(--danger);
 }
 
 .keyword-tag.is-autoblock .tag-btn-edit:hover {
@@ -490,7 +490,7 @@ body {
 }
 
 .settings-header:hover {
-  background: rgb(255 255 255 / 5%);
+  background: var(--btn-hover);
 }
 
 .settings-title {
@@ -588,8 +588,8 @@ body {
   border-radius: 4px;
   text-decoration: none;
   transition:
-    color 0.15s,
-    border-color 0.15s;
+    color 0.2s,
+    border-color 0.2s;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -603,7 +603,7 @@ body {
 .btn-outline.btn-danger:hover {
   color: var(--danger);
   border-color: var(--danger);
-  background: rgb(239 68 68 / 10%);
+  background: rgb(239 68 68 / 12%);
 }
 
 @keyframes spin {
@@ -757,13 +757,13 @@ body {
 .btn-block-x:hover:not(:disabled) {
   color: var(--danger);
   border-color: var(--danger);
-  background: rgb(239 68 68 / 10%);
+  background: rgb(239 68 68 / 12%);
 }
 
 .btn-block-x.success {
   color: var(--accent);
   border-color: var(--accent);
-  background: rgb(14 165 233 / 10%);
+  background: rgb(14 165 233 / 12%);
 }
 
 .history-item-text {
@@ -804,7 +804,7 @@ body.disabled .settings-panel {
 .btn-remove-x:hover:not(:disabled) {
   color: var(--danger);
   border-color: var(--danger);
-  background: rgb(239 68 68 / 10%);
+  background: rgb(239 68 68 / 12%);
 }
 
 .dropdown-menu {
@@ -851,13 +851,13 @@ body.disabled .settings-panel {
 .dropdown-option.active {
   color: var(--accent);
   border-color: var(--accent);
-  background: rgb(14 165 233 / 10%);
+  background: rgb(14 165 233 / 12%);
 }
 
 .dropdown-option.danger-confirm:hover {
   color: var(--danger);
   border-color: var(--danger);
-  background: rgb(239 68 68 / 10%);
+  background: rgb(239 68 68 / 12%);
 }
 
 .history-search-container {
@@ -920,13 +920,10 @@ body.disabled .settings-panel {
   cursor: pointer;
 }
 
-.cloud-entry-label {
-  font-size: 13px;
-  font-weight: 500;
-}
-
+.cloud-entry-label,
 .backup-label {
   font-size: 13px;
+  font-weight: 500;
 }
 
 .backup-actions {
@@ -947,10 +944,7 @@ body.disabled .settings-panel {
   position: relative;
 }
 
-#cloudFilterDropdown {
-  right: 88px;
-}
-
+#cloudFilterDropdown,
 #filterDropdown {
   right: 60px;
 }
