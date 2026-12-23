@@ -779,7 +779,7 @@ body {
 body.disabled .control-group,
 body.disabled .section-user,
 body.disabled .settings-panel {
-  opacity: 0.35;
+  opacity: 0.5;
   pointer-events: none;
 }
 

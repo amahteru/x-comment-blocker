@@ -64,6 +64,7 @@ const viewHistoryBtn = document.getElementById('viewHistory');
 const historyModal = document.getElementById('historyModal');
 const closeHistoryBtn = document.getElementById('closeHistory');
 const historyList = document.getElementById('historyList');
+const historyCount = document.getElementById('historyCount');
 
 let whitelist = [];
 const openWhitelistBtn = document.getElementById('openWhitelistBtn');
@@ -1068,6 +1069,7 @@ filterDropdown.addEventListener('click', async (e) => {
 });
 
 function updateFilterOptions() {
+  historyCount.textContent = `(共 ${currentHistory.length} 条)`;
   const reasonsSet = new Set();
   let checkBlocked = currentBlockedUsersOnXSet.size > 0;
 
@@ -1332,7 +1334,7 @@ function renderWhitelist(animateIndex = -1) {
   const cleanQuery = query.replace(/^[@\/]/v, '');
   const filteredWhitelist = whitelist.filter((handle) => handle.toLowerCase().includes(cleanQuery));
 
-  whitelistCount.textContent = `(${whitelist.length})`;
+  whitelistCount.textContent = `(共 ${whitelist.length} 人)`;
 
   if (filteredWhitelist.length === 0) {
     whitelistList.replaceChildren(
